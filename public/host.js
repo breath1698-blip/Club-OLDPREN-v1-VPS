@@ -67,6 +67,7 @@ export async function host() {
   function attendance(session) {
     const registered = new Set(session.registered);
     const players = data.players.filter(player => !player.archived && registered.has(player.id));
+    const played = sessionGames(session);
     const present = players.filter(player => {
       const status = session.attendance[player.id]?.status;
       return status && status !== 'absent';
@@ -82,7 +83,7 @@ export async function host() {
         const status = session.attendance[player.id]?.status || 'absent';
         return '<li data-attendance-name="' + esc(player.display) + '"><div class="attendance-person"><label class="attendance-check">' +
           '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
-          '<div><strong>' + esc(player.display) + '</strong></div></div>' +
+          '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played.get(player.id) ?? 0) + 'x main</span></div></div>' +
           tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
           '">' + statusOption(status) + '</select></label></li>';
       }).join('') + '</ul>' : empty('Belum ada pemain yang daftar main untuk sesi ini.')) + '</details>';
