@@ -65,23 +65,31 @@ export async function host() {
   }
 
   function attendance(session) {
-    const players = data.players.filter(player => !player.archived);
-    const signups = session.registered;
+    const registered = new Set(session.registered);
+    const groups = [[], []];
+    for (const player of data.players) {
+      if (player.archived) continue;
+      if (registered.has(player.id)) groups[0].push(player);
+      else if (session.attendance[player.id] && session.attendance[player.id].status !== 'absent') groups[1].push(player);
+    }
+    const played = sessionGames(session);
+    const rows = groups.map((players, index) => players.length ? '<div data-attendance-group>' +
+      (index ? '<h3>Belum daftar</h3>' : '') + '<ul class="host-list">' + players.map(player => {
+        const status = session.attendance[player.id]?.status || 'absent';
+        return '<li data-attendance-name="' + esc(player.display) + '"><div class="attendance-person"><label class="attendance-check">' +
+          '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
+          '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played.get(player.id) ?? 0) + 'x main</span></div></div>' +
+          tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
+          '">' + statusOption(status) + '</select></label></li>';
+      }).join('') + '</ul></div>' : '').join('');
     return '<details class="panel" id="attendance-panel"' + (attendanceOpen ? ' open' : '') +
       '><summary>Kehadiran pemain <span class="muted">(' + session.present + ' hadir)</span></summary>' +
-      (players.length ? field('search-attendance', 'Cari pemain', 'type="search" placeholder="Nama atau panggilan" value="' + esc(attendanceQuery) + '" autocomplete="off"') +
+      (rows ? field('search-attendance', 'Cari pemain', 'type="search" placeholder="Nama atau panggilan" value="' + esc(attendanceQuery) + '" autocomplete="off"') +
         '<label class="attendance-check"><input type="checkbox" id="select-visible-attendance">Pilih semua hasil</label>' +
         '<form id="bulk-attendance" class="attendance-bulk"><div><label for="bulk-attendance-status">Status pilihan</label>' +
         '<select id="bulk-attendance-status" name="status" required><option value="">Pilih status</option>' + statusOption() + '</select></div>' +
         '<button class="button solid" disabled>Terapkan (0)</button></form>' +
-        '<p class="empty" id="no-attendance-results" hidden>Tidak ada pemain yang cocok.</p><ul class="host-list">' + players.map(player => {
-        const status = session.attendance[player.id]?.status || 'absent';
-        return '<li data-attendance-name="' + esc(player.display) + '"><div class="attendance-person"><label class="attendance-check">' +
-          '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
-          '<div><strong>' + esc(player.display) + '</strong>' + (signups.includes(player.id) ? '<small>Sudah daftar main</small>' : '') + '</div></div>' +
-          tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
-          '">' + statusOption(status) + '</select></label></li>';
-      }).join('') + '</ul>' : empty('Tambahkan pemain dari tab Roster.')) + '</details>';
+        '<p class="empty" id="no-attendance-results" hidden>Tidak ada pemain yang cocok.</p>' + rows : empty('Belum ada pemain yang daftar main untuk sesi ini.')) + '</details>';
   }
 
   function courtMatch(session, match, nicknames, queuePosition, canStart) {
@@ -388,6 +396,7 @@ export async function host() {
         attendanceQuery = attendanceSearch.value;
         const query = attendanceQuery.trim().toLocaleLowerCase('id');
         for (const row of rows) row.hidden = !row.dataset.attendanceName.toLocaleLowerCase('id').includes(query);
+        for (const group of root.querySelectorAll('[data-attendance-group]')) group.hidden = !group.querySelector('[data-attendance-name]:not([hidden])');
         noResults.hidden = rows.some(row => !row.hidden);
         syncChecks();
       };
