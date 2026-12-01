@@ -466,7 +466,7 @@ export function clubView(club, now, host = false) {
     signup,
     sessions: club.sessions.slice().reverse().map(session => ({
       id: session.id, date: session.date, courts: session.courts, activeCourts: activeCourts(session), closed: session.closed,
-      present: Object.values(session.attendance).filter(record => record.status !== 'absent').length,
+      present: active.filter(player => ['ready', 'rest'].includes(session.attendance[player.id]?.status)).length,
       ...(host ? {
         attendance: session.attendance, registered: club.signups[session.date] ?? [],
         canReschedule: !session.closed && !session.matches.some(match => match.startedAt),

@@ -62,6 +62,22 @@ test('tautan anggota hanya bisa baca, tanpa akses host atau rating internal', as
   assert.equal((await request('/api/host', { action: 'addPlayer', name: 'Nama lain' }, cookie, { Origin: 'https://other.example' })).status, 403);
 });
 
+test('jumlah hadir sama untuk host dan anggota, hanya menghitung siap main dan istirahat', async t => {
+  const f = await fixture(t), s = await sessionWithPlayers(f);
+  const [ready, resting, left, absent] = s.players;
+  const date = (await f.members()).value.signup.date;
+  const signup = '/api/club/' + groupKey + '/signup';
+  for (const playerId of [resting, left]) assert.equal((await f.request(signup, { date, playerId })).status, 200);
+  const change = (playerId, status) => s.write({ action: 'attendance', sessionId: s.sessionId, playerId, status });
+  await change(resting, 'rest');
+  await change(left, 'left');
+  const host = (await change(absent, 'absent')).sessions[0];
+  assert.equal(host.attendance[ready].status, 'ready');
+  assert.ok(!host.registered.includes(ready));
+  assert.equal(host.present, 2);
+  assert.equal((await f.members()).value.sessions[0].present, host.present);
+});
+
 test('gender pemain opsional, bisa diubah host, dan bersifat privat di API anggota', async t => {
   const { request, login, members } = await fixture(t);
   const cookie = await login();
