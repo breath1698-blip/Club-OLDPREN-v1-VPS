@@ -65,10 +65,14 @@ export async function host() {
   }
 
   function attendance(session) {
-    const players = data.players.filter(player => !player.archived);
-    const signups = session.registered;
+    const registered = new Set(session.registered);
+    const players = data.players.filter(player => !player.archived && registered.has(player.id));
+    const present = players.filter(player => {
+      const status = session.attendance[player.id]?.status;
+      return status && status !== 'absent';
+    }).length;
     return '<details class="panel" id="attendance-panel"' + (attendanceOpen ? ' open' : '') +
-      '><summary>Kehadiran pemain <span class="muted">(' + session.present + ' hadir)</span></summary>' +
+      '><summary>Kehadiran pemain <span class="muted">(' + present + ' hadir)</span></summary>' +
       (players.length ? field('search-attendance', 'Cari pemain', 'type="search" placeholder="Nama atau panggilan" value="' + esc(attendanceQuery) + '" autocomplete="off"') +
         '<label class="attendance-check"><input type="checkbox" id="select-visible-attendance">Pilih semua hasil</label>' +
         '<form id="bulk-attendance" class="attendance-bulk"><div><label for="bulk-attendance-status">Status pilihan</label>' +
@@ -78,10 +82,10 @@ export async function host() {
         const status = session.attendance[player.id]?.status || 'absent';
         return '<li data-attendance-name="' + esc(player.display) + '"><div class="attendance-person"><label class="attendance-check">' +
           '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
-          '<div><strong>' + esc(player.display) + '</strong>' + (signups.includes(player.id) ? '<small>Sudah daftar main</small>' : '') + '</div></div>' +
+          '<div><strong>' + esc(player.display) + '</strong></div></div>' +
           tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
           '">' + statusOption(status) + '</select></label></li>';
-      }).join('') + '</ul>' : empty('Tambahkan pemain dari tab Roster.')) + '</details>';
+      }).join('') + '</ul>' : empty('Belum ada pemain yang daftar main untuk sesi ini.')) + '</details>';
   }
 
   function courtMatch(session, match, nicknames, queuePosition, canStart) {
