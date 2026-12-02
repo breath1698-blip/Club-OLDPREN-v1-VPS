@@ -97,7 +97,9 @@ export function standings(club, awardMonths = []) {
   const matches = allMatches(club).filter(match => match.score).sort((left, right) => left.finishOrder - right.finishOrder);
   // A rolled-back server replays ALL prior results with the old rules. Keep its
   // scale separately so each unversioned result uses the delta it actually earned.
-  const legacyStrength = new Map(club.players.map(p => [p.id, {rating: legacyStartingRatings.get(p.initialTier ?? 'F')}]));
+  const legacyStrength = new Map(club.players.map(p => [p.id, {
+    rating: legacyStartingRatings.get(p.initialTier ?? 'F'), usesCalibration: !p.initialTier,
+  }]));
   const adjustments = club.players.flatMap(player => (player.tierAdjustments ?? []).map(entry => ({ ...entry, playerId: player.id })))
     .sort((left, right) => left.after - right.after);
   let adjustmentIndex = 0;
@@ -141,7 +143,10 @@ export function standings(club, awardMonths = []) {
         const adjustment = points => won ? points * (calibrating ? 3 : 1) : -(calibrating ? Math.ceil(points / 2) : points);
         const shadow = legacyStrength.get(playerId);
         const oldStart = shadow.rating;
-        shadow.rating += adjustment(oldChange);
+        // Rollback servers ignore placement targets and host overrides: their bonus lasts five games.
+        const legacyCalibrating = shadow.usesCalibration && player.games < 5;
+        shadow.rating += won ? oldChange * (legacyCalibrating ? 3 : 1)
+          : -(legacyCalibrating ? Math.ceil(oldChange / 2) : oldChange);
         const mappedEnd = currentRating(shadow.rating);
         player.rating = !seenV2 ? mappedEnd : Math.max(0, startingRating + (legacy ? mappedEnd - currentRating(oldStart) : adjustment(change)));
         if (trackAward) {

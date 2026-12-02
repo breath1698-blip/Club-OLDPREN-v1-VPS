@@ -10,6 +10,31 @@ test('fractional monthly gains keep their order and small positive winners count
   assert.deepEqual(winners([0.1 + 0.2, 0.3]), [0, 1]);
 });
 
+for (const scenario of ['three-game placement', 'host tier override']) {
+  test(`rollback keeps five-game legacy calibration after ${scenario}`, () => {
+    const players = [
+      {id:'a', ...(scenario === 'three-game placement' ? {calibrationTarget:3} : {
+        tierAdjustments:[{after:2, tier:'A', at:'2026-11-24T08:00:00Z'}],
+      })},
+      ...['b','c','d'].map(id => ({id, initialTier:'F'})),
+    ];
+    const matches = Array.from({length:6}, (_, i) => ({ratingVersion:2, finishOrder:i+1,
+      finishedAt:'2026-11-24T08:00:00Z', teams:[['a','b'],['c','d']], score:[21,19]}));
+    const replay = (roster, results) => standings({players:roster, sessions:[{matches:results}]}, ['2026-11']).get('a');
+    const oldPlayers = players.map(({calibrationTarget, tierAdjustments, ...player}) => player);
+    const oldMatches = matches.map(({ratingVersion, ...match}) => match);
+    for (const count of [4,5,6]) {
+      const before = replay(players, matches.slice(0,count-1));
+      const after = replay(players, [...matches.slice(0,count-1), oldMatches[count-1]]);
+      const expected = replay(oldPlayers, oldMatches.slice(0,count)).rating
+        - replay(oldPlayers, oldMatches.slice(0,count-1)).rating;
+      assert.ok(Math.abs(after.rating - before.rating - expected) < 1e-9, `rating delta at game ${count}`);
+      assert.ok(Math.abs(after.monthly.get('2026-11') - before.monthly.get('2026-11') - expected) < 1e-9,
+        `MVP gain at game ${count}`);
+    }
+  });
+}
+
 test('v2, rollback and redeploy use the recorded rules, even with overlapping players', () => {
   const players = ['a','b','c','d'].map(id => ({id, initialTier:'F'}));
   const matches = [2, undefined, 2].map((ratingVersion, i) => ({ratingVersion, finishOrder:i+1, finishedAt:'2026-11-24T08:00:00Z', teams:[['a','b'],['c','d']], score:[21,19]}));
