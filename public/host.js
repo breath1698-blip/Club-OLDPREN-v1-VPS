@@ -1,8 +1,8 @@
-import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button } from './ui.js?v=13';
+import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button } from './ui.js?v=14';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
-const attendanceLabels = { absent: 'Belum hadir', ready: 'Siap main', rest: 'Istirahat', left: 'Sudah pulang' };
+const attendanceLabels = { absent: 'Belum datang', ready: 'Siap main', rest: 'Istirahat', left: 'Sudah pulang' };
 const genderLabels = { pria: 'Laki-laki', wanita: 'Perempuan' };
 const genderShapes = {
   pria: 'M8 6h8a2 2 0 0 1 2 2v6h-2V9h-1v13h-2v-7h-2v7H9V9H8v5H6V8a2 2 0 0 1 2-2Z',
@@ -24,16 +24,34 @@ function sessionGames(session) {
   return counts;
 }
 
-function initialTierField(selected = null) {
+function tierField(player) {
+  const calibrating = player && player.calibration !== null && player.calibration < player.calibrationTarget;
+  const selected = calibrating ? null : player?.tier;
   const options = tiers.slice().reverse().map(tier => '<option value="' + tier + '"' +
     (tier === selected ? ' selected' : '') + '>Tier ' + tier + '</option>').join('');
-  return '<label>Tier awal<select name="initialTier"><option value="">Kalibrasi otomatis (5 pertandingan)</option>' + options + '</select></label>';
+  const calibrate = '<option value="">' + (player ? 'Lanjutkan kalibrasi (' + player.calibration + '/' + player.calibrationTarget + ')' :
+    '? · Kalibrasi 3 laga') + '</option>';
+  return '<label>' + (player ? 'Tier saat ini' : 'Tier awal') + '<select name="tier">' +
+    (!selected ? calibrate : '') + options +
+    '</select></label>';
+}
+
+const activePlayerCourts = session => new Map(session.matches.filter(match => match.status === 'active')
+  .flatMap(match => match.teams.flat().map(player => [player.id, match.court])));
+const emptyCourts = session => session.activeCourts.filter(court =>
+  !session.matches.some(match => match.court === court && ['active', 'queued'].includes(match.status)));
+function queueBlockers(session, match, playing) {
+  return match.teams.flat().flatMap(player => {
+    if (playing.has(player.id)) return [player.display + ' masih main di Lapangan ' + playing.get(player.id)];
+    return session.attendance[player.id]?.status === 'ready' ? [] : [player.display + ' belum siap'];
+  });
 }
 
 export async function host() {
   let data;
   let attendanceOpen = !matchMedia('(max-width: 660px)').matches;
   let attendanceQuery = '';
+  let attendanceFilter = 'all';
   let attendanceSessionId;
   const selectedAttendance = new Set();
   try { data = await api(endpoint); }
@@ -73,10 +91,19 @@ export async function host() {
       else if (session.attendance[player.id] && session.attendance[player.id].status !== 'absent') groups[1].push(player);
     }
     const played = sessionGames(session);
+    const counts = { all: 0, absent: 0, ready: 0, rest: 0, left: 0 };
+    for (const player of groups.flat()) {
+      counts.all++;
+      counts[session.attendance[player.id]?.status || 'absent']++;
+    }
+    const filters = ['all', 'absent', 'ready', 'rest'].map(key => button(
+      (key === 'all' ? 'Semua' : attendanceLabels[key]) + ' (' + counts[key] + ')',
+      'type="button" data-attendance-filter="' + key + '" aria-pressed="' + (attendanceFilter === key) + '"', 'button compact'
+    )).join('');
     const rows = groups.map((players, index) => players.length ? '<div data-attendance-group>' +
       (index ? '<h3>Belum daftar</h3>' : '') + '<ul class="host-list">' + players.map(player => {
         const status = session.attendance[player.id]?.status || 'absent';
-        return '<li data-attendance-name="' + esc(player.display) + '"><div class="attendance-person"><label class="attendance-check">' +
+        return '<li data-attendance-name="' + esc(player.display) + '" data-attendance-status="' + status + '"><div class="attendance-person"><label class="attendance-check">' +
           '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
           '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played.get(player.id) ?? 0) + 'x main</span></div></div>' +
           tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
@@ -84,7 +111,8 @@ export async function host() {
       }).join('') + '</ul></div>' : '').join('');
     return '<details class="panel" id="attendance-panel"' + (attendanceOpen ? ' open' : '') +
       '><summary>Kehadiran pemain <span class="muted">(' + session.present + ' hadir)</span></summary>' +
-      (rows ? field('search-attendance', 'Cari pemain', 'type="search" placeholder="Nama atau panggilan" value="' + esc(attendanceQuery) + '" autocomplete="off"') +
+      (rows ? '<div class="attendance-filters actions" role="group" aria-label="Filter kehadiran">' + filters + '</div>' +
+        field('search-attendance', 'Cari pemain', 'type="search" placeholder="Nama atau panggilan" value="' + esc(attendanceQuery) + '" autocomplete="off"') +
         '<label class="attendance-check"><input type="checkbox" id="select-visible-attendance">Pilih semua hasil</label>' +
         '<form id="bulk-attendance" class="attendance-bulk"><div><label for="bulk-attendance-status">Status pilihan</label>' +
         '<select id="bulk-attendance-status" name="status" required><option value="">Pilih status</option>' + statusOption() + '</select></div>' +
@@ -92,20 +120,26 @@ export async function host() {
         '<p class="empty" id="no-attendance-results" hidden>Tidak ada pemain yang cocok.</p>' + rows : empty('Belum ada pemain yang daftar main untuk sesi ini.')) + '</details>';
   }
 
-  function courtMatch(session, match, nicknames, queuePosition, canStart) {
-    const common = { sessionId: session.id, matchId: match.id };
-    const notReady = queuePosition && match.teams.flat().some(player => session.attendance[player.id]?.status !== 'ready');
+  function courtMatch(session, match, nicknames, queuePosition, startAllowed, blockers = []) {
+    const common = { sessionId: session.id, matchId: match.id, revision: match.revision };
+    const requests = match.replacementRequests.map(id => match.teams.flat().find(player => player.id === id)).filter(Boolean);
     return '<section class="match"><div class="section-head">' + badge(queuePosition ? 'Antrean ' + queuePosition : matchStatus[match.status]) +
-      (notReady ? badge('Ada pemain belum siap') : '') + '</div>' + teams(match, { withTier: true, nicknames }) +
+      (blockers.length ? badge('Menunggu pemain') : '') + '</div>' + teams(match, { withTier: true, nicknames }) +
+      (blockers.length ? '<p class="muted">' + esc(blockers.join(' · ')) + '</p>' : '') +
+      requests.map(player => '<div class="actions"><span>' + esc(player.display) + ' minta pengganti</span>' +
+        actionButton('Tandai sudah dilihat', { ...common, action: 'dismissReplacement', playerId: player.id }, 'button compact') + '</div>').join('') +
       '<div class="actions">' +
       (match.status === 'active' ? actionButton('Selesaikan laga', { ...common, action: 'finishMatch' }, 'button solid compact') :
-        canStart && !notReady ? actionButton('Mulai laga', { ...common, action: 'startMatch' }, 'button solid compact') : '') +
-      (queuePosition ? button('Edit antrean', 'type="button" data-edit-queue="' + esc(match.id) + '"', 'button compact') : '') +
-      actionButton('Batalkan', { ...common, action: 'cancelMatch' }, 'button compact') + '</div></section>';
+        startAllowed && !blockers.length ? actionButton(queuePosition > 1 ? 'Mulai laga ini dulu' : 'Mulai laga',
+          { ...common, action: 'startMatch', skipBlocked: queuePosition > 1 }, 'button solid compact') : '') +
+      (queuePosition ? button('Ganti pemain', 'type="button" data-edit-queue="' + esc(match.id) + '"', 'button compact') : '') +
+      (queuePosition && emptyCourts(session).length ? button('Pindah lapangan', 'type="button" data-move-queue="' + esc(match.id) + '"', 'button compact') : '') +
+      actionButton('Batalkan', { ...common, action: 'cancelMatch', expectedStatus: match.status }, 'button compact') + '</div></section>';
   }
 
   function courts(session) {
     const played = sessionGames(session);
+    const playing = activePlayerCourts(session);
     const nicknames = new Map(data.players.map(player => [
       player.id, (player.nickname || player.name) + ' · ' + (played.get(player.id) ?? 0) + 'x main',
     ]));
@@ -114,11 +148,25 @@ export async function host() {
       (!session.courts ? empty('Belum ada lapangan aktif.') : '') + '<div class="court-grid">' + session.activeCourts.map(court => {
         const active = session.matches.find(match => match.court === court && match.status === 'active');
         const queue = session.matches.filter(match => match.court === court && match.status === 'queued');
+        const blockers = queue.map(match => queueBlockers(session, match, playing));
         return '<article class="panel court"><h3>Lapangan ' + court + '</h3>' +
           (active ? courtMatch(session, active, nicknames, 0, false) : empty('Lapangan kosong.')) +
-          (queue.length ? '<h4>Antrean (' + queue.length + '/2)</h4>' + queue.map((match, index) => courtMatch(session, match, nicknames, index + 1, !active && index === 0)).join('') : '') +
+          (queue.length ? '<h4>Antrean (' + queue.length + '/2)</h4>' + queue.map((match, index) => courtMatch(session,
+            match, nicknames, index + 1, !active && (index === 0 || blockers[0].length > 0), blockers[index])).join('') : '') +
           (queue.length < 2 ? button('Susun laga', 'type="button" data-court="' + court + '"', 'button full') : '') + '</article>';
       }).join('') + '</div></section>';
+  }
+
+  function moveQueue(session, match) {
+    const blockers = queueBlockers(session, match, activePlayerCourts(session));
+    const dialog = popup('Pindah dari Lapangan ' + match.court, '<form class="stack" id="move-queue">' +
+      '<label>Lapangan kosong<select name="court">' + emptyCourts(session).map(court =>
+        '<option value="' + court + '">Lapangan ' + court + '</option>').join('') + '</select></label>' +
+      (blockers.length ? '<p class="muted">' + esc(blockers.join(' · ')) + '</p>' :
+        '<label class="attendance-check"><input type="checkbox" name="start">Langsung mulai setelah pindah</label>') +
+      '<button class="button solid">Pindah lapangan</button></form>');
+    bindForm('move-queue', form => update({ action: 'moveQueuedMatch', sessionId: session.id, matchId: match.id,
+      revision: match.revision, court: Number(form.get('court')), start: form.has('start') }, dialog), dialog);
   }
 
   function manageCourts(session) {
@@ -207,7 +255,7 @@ export async function host() {
         const next = session.matches.some(item => item.court === match.court && item.status === 'active');
         feedback((next ? 'Laga berikutnya dimulai. ' : 'Laga selesai. ') + 'Skor bisa diisi belakangan.');
       } else {
-        const captions = { deleteMatch: 'Laga telah dihapus.', deleteScore: 'Skor dihapus dari Riwayat dan statistik pemain.', score: 'Skor resmi disimpan.', addPlayer: 'Pemain ditambahkan.', editPlayer: 'Pemain diperbarui.', editQueuedMatch: 'Susunan antrean diperbarui.', removeSignup: 'Nama dikeluarkan dari daftar.', rescheduleSession: 'Tanggal sesi diperbarui.' };
+        const captions = { deleteMatch: 'Laga telah dihapus.', deleteScore: 'Skor dihapus dari Riwayat dan statistik pemain.', score: 'Skor resmi disimpan.', addPlayer: 'Pemain ditambahkan.', editPlayer: 'Pemain diperbarui.', editQueuedMatch: 'Susunan antrean diperbarui.', removeSignup: 'Nama dikeluarkan dari daftar.', rescheduleSession: 'Tanggal sesi diperbarui.', moveQueuedMatch: payload.start ? 'Laga dipindah dan dimulai.' : 'Antrean dipindah.', dismissReplacement: 'Permintaan ditandai sudah dilihat.' };
         if (captions[payload.action]) feedback(captions[payload.action]);
         if (payload.action === 'bulkAttendance') feedback('Status ' + payload.playerIds.length + ' pemain diperbarui.');
         if (payload.action === 'archivePlayer') feedback(payload.archived ? 'Pemain diarsipkan.' : 'Pemain diaktifkan kembali.');
@@ -218,7 +266,9 @@ export async function host() {
         data = await api(endpoint); dialog?.close(); render();
         throw new Error(error.message + ' Buka Susun laga lagi untuk saran terbaru.');
       }
-      if (error.status === 409 && payload.revision !== undefined) { data = await api(endpoint); dialog?.close(); render(); }
+      if (error.status === 409 && (payload.revision !== undefined || payload.tierRevision !== undefined)) {
+        data = await api(endpoint); dialog?.close(); render();
+      }
       throw error;
     } finally { busy = false; }
   }
@@ -231,15 +281,33 @@ export async function host() {
       '<label>Gender (opsional)<select name="gender"><option value="">Belum diisi</option>' +
       Object.entries(genderLabels).map(([value, label]) => '<option value="' + value + '"' +
         (value === player?.gender ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label>' +
-      (player?.games ? '<p class="muted">Tier awal terkunci setelah skor resmi pertama.</p>' : initialTierField(player?.initialTier)) +
+      tierField(player) +
+      (player ? '<div id="tier-reason" hidden>' + field('tierReason', 'Alasan penyesuaian tier', 'maxlength="200" disabled') +
+        '<p class="muted">Penyesuaian berlaku setelah laga yang sudah selesai.</p></div>' : '') +
       '<button class="button solid full">' + (player ? 'Simpan pemain' : title) + '</button></form>' +
+      (player?.tierAdjustments.length ? '<details><summary>Riwayat penyesuaian tier</summary><ul class="history">' +
+        player.tierAdjustments.slice().reverse().map(entry => '<li><time>' + esc(dateShort(entry.at)) + '</time><span>' +
+          esc(entry.tier + ' · ' + entry.host + ' · ' + entry.reason) + '</span></li>').join('') + '</ul></details>' : '') +
       (player ? button(player.archived ? 'Aktifkan kembali' : 'Arsipkan pemain', 'type="button" id="archive-player"', 'quiet roster-archive') : ''));
+    const tierControl = dialog.querySelector('[name="tier"]');
+    if (player) {
+      const reason = dialog.querySelector('[name="tierReason"]');
+      tierControl.addEventListener('change', () => {
+        const changed = Boolean(tierControl.value) && (tierControl.value !== player.tier ||
+          (player.calibration ?? Infinity) < player.calibrationTarget);
+        reason.disabled = !changed;
+        reason.required = changed;
+        dialog.querySelector('#tier-reason').hidden = !changed;
+      });
+    }
     bindForm('player-form', form => {
       const changes = { action: player ? 'editPlayer' : 'addPlayer', playerId: player?.id, name: form.get('name'), nickname: form.get('nickname') };
       const gender = form.get('gender') || null;
       if (gender !== (player?.gender ?? null)) changes.gender = gender;
-      const tier = form.get('initialTier') || null;
-      if (form.has('initialTier') && tier !== (player?.initialTier ?? null)) changes.initialTier = tier;
+      if (!player) changes.initialTier = form.get('tier') || null;
+      else if (form.has('tierReason')) Object.assign(changes, {
+        tier: form.get('tier'), tierReason: form.get('tierReason'), tierRevision: player.tierAdjustments.length,
+      });
       return update(changes, dialog);
     }, dialog);
     dialog.querySelector('#archive-player')?.addEventListener('click', event => run(event.currentTarget, () =>
@@ -248,7 +316,8 @@ export async function host() {
 
   function compose(session, court, queuedMatch) {
     const current = queuedMatch?.teams.flat().map(player => player.id) ?? [];
-    const taken = new Set(session.matches.filter(match => match !== queuedMatch && ['active', 'queued'].includes(match.status)).flatMap(match => match.teams.flat().map(player => player.id)));
+    const taken = new Set(session.matches.filter(match => match !== queuedMatch && match.status === 'queued').flatMap(match => match.teams.flat().map(player => player.id)));
+    const playing = activePlayerCourts(session);
     const choices = data.players.filter(player => !player.archived && !taken.has(player.id) &&
       (session.attendance[player.id]?.status === 'ready' || current.includes(player.id)));
     if (choices.length < 4) {
@@ -277,7 +346,8 @@ export async function host() {
         control.innerHTML = '<option value="">' + (available.length ? 'Pilih pemain ' + (index % 2 + 1) : 'Tidak ada pemain cocok') + '</option>' +
           available.map(player => '<option value="' + esc(player.id) + '">' + esc(player.display) +
             ' · ' + player.tier + ' · ' + (played.get(player.id) ?? 0) + 'x main' +
-            (session.attendance[player.id]?.status === 'ready' ? '' : ' · Belum siap') + '</option>').join('');
+            (playing.has(player.id) ? ' · Main di Lap. ' + playing.get(player.id) :
+              session.attendance[player.id]?.status === 'ready' ? '' : ' · Belum siap') + '</option>').join('');
         control.value = chosen;
       });
     }
@@ -307,7 +377,7 @@ export async function host() {
     dialog.querySelector('#suggest').addEventListener('click', event => run(event.currentTarget, async () => {
       if (!options.length) {
         const requested = generation;
-        const suggestion = await api(endpoint + '/suggest', { sessionId: session.id, locked: pins });
+        const suggestion = await api(endpoint + '/suggest', { sessionId: session.id, locked: pins, allowBusy: true });
         if (requested !== generation || !dialog.open) return;
         options = suggestion.alternatives;
       }
@@ -360,6 +430,7 @@ export async function host() {
     if (attendanceSessionId !== session?.id) {
       attendanceSessionId = session?.id;
       attendanceQuery = '';
+      attendanceFilter = 'all';
       selectedAttendance.clear();
     }
     const content = selected === 'akun' ? accountPage() : selected === 'roster' ? roster() : selected === 'skor' ? scores() : sessionPage(session);
@@ -395,7 +466,13 @@ export async function host() {
       const filterAttendance = () => {
         attendanceQuery = attendanceSearch.value;
         const query = attendanceQuery.trim().toLocaleLowerCase('id');
-        for (const row of rows) row.hidden = !row.dataset.attendanceName.toLocaleLowerCase('id').includes(query);
+        for (const row of rows) {
+          row.hidden = (attendanceFilter !== 'all' && attendanceFilter !== row.dataset.attendanceStatus) ||
+            !row.dataset.attendanceName.toLocaleLowerCase('id').includes(query);
+        }
+        for (const [index, check] of checks.entries()) {
+          if (rows[index].hidden) selectedAttendance.delete(check.dataset.attendanceSelect);
+        }
         for (const group of root.querySelectorAll('[data-attendance-group]')) group.hidden = !group.querySelector('[data-attendance-name]:not([hidden])');
         noResults.hidden = rows.some(row => !row.hidden);
         syncChecks();
@@ -409,6 +486,12 @@ export async function host() {
         syncChecks();
       });
       attendanceSearch.addEventListener('input', filterAttendance);
+      const filters = root.querySelectorAll('[data-attendance-filter]');
+      for (const control of filters) control.addEventListener('click', () => {
+        attendanceFilter = control.dataset.attendanceFilter;
+        for (const item of filters) item.setAttribute('aria-pressed', item === control);
+        filterAttendance();
+      });
       filterAttendance();
     }
     bindForm('bulk-attendance', form => update({
@@ -464,6 +547,8 @@ export async function host() {
       const match = session.matches.find(item => item.id === control.dataset.editQueue);
       compose(session, match.court, match);
     }));
+    root.querySelectorAll('[data-move-queue]').forEach(control => control.addEventListener('click', () =>
+      moveQueue(session, session.matches.find(match => match.id === control.dataset.moveQueue))));
     root.querySelectorAll('[data-score]').forEach(control => control.addEventListener('click', () => manualScore(JSON.parse(control.dataset.score))));
   }
 

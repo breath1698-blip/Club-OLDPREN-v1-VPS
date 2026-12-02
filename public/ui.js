@@ -5,10 +5,11 @@ export const tiers = ['SS', 'S', 'A', 'B', 'C', 'D', 'E', 'F'];
 export const page = () => location.hash.slice(1);
 export const dateText = date => new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeZone: 'Asia/Jakarta' }).format(new Date(date.length === 10 ? date + 'T12:00:00Z' : date));
 export const dateShort = date => new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' }).format(new Date(date.length === 10 ? date + 'T12:00:00Z' : date));
-export const tierBadge = tier => '<span class="tier-badge tier-' + esc(tier) + '">' + esc(tier) + '</span>';
+export const tierBadge = tier => '<span class="tier-badge tier-' + (tier === '?' ? 'unknown" aria-label="Tier belum ditentukan' : esc(tier)) + '">' + esc(tier) + '</span>';
 export function tierCaption(player) {
   if (player.calibration === null) return 'Langsung aktif';
-  return player.calibration < 5 ? 'Kalibrasi ' + player.calibration + '/5' : 'Terkalibrasi';
+  const target = player.calibrationTarget ?? 5;
+  return player.calibration < target ? 'Kalibrasi ' + player.calibration + '/' + target : 'Terkalibrasi';
 }
 export const matchStatus = { active: 'Sedang main', queued: 'Berikutnya', finished: 'Menunggu skor', cancelled: 'Batal', unscored: 'Tanpa skor' };
 export const scoreText = score => score ? score.join(' – ') : '–';

@@ -1,4 +1,4 @@
-import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup } from './ui.js?v=13';
+import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup } from './ui.js?v=14';
 
 const percent = new Intl.NumberFormat('id-ID', { style: 'percent', maximumFractionDigits: 1 });
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
@@ -32,18 +32,21 @@ export async function member(path) {
   }
 
   function standings() {
+    const pending = data.players.some(player => player.tier === '?');
+    const filters = pending ? [...tiers, '?'] : tiers;
+    if (selectedTier === '?' && !pending) selectedTier = 'all';
     const all = selectedTier === 'all';
-    const buttons = ['all', ...tiers].map(tier =>
+    const buttons = ['all', ...filters].map(tier =>
       '<button type="button" data-tier="' + tier + '" aria-pressed="' + (selectedTier === tier) + '">' + (tier === 'all' ? 'Semua' : tier) + '</button>').join('');
-    const groups = (all ? tiers : [selectedTier]).map(tier => {
+    const groups = (all ? filters : [selectedTier]).map(tier => {
       const players = data.players.filter(player => player.tier === tier);
       if (!players.length) return '';
-      const heading = all ? '<tr class="tier-group"><th scope="rowgroup" colspan="6">Tier ' + tier + '</th></tr>' : '';
+      const heading = all ? '<tr class="tier-group"><th scope="rowgroup" colspan="6">' + (tier === '?' ? 'Sedang kalibrasi' : 'Tier ' + tier) + '</th></tr>' : '';
       const rows = players.map(player => {
         const record = player.wins + '–' + player.losses;
         const rate = winRate(player);
         const calibration = tierCaption(player);
-        return '<tr><td>' + player.rank + '</td><th scope="row"><button class="player-link" data-player="' + esc(player.id) + '">' + esc(player.display) +
+        return '<tr><td>' + (player.rank ?? '–') + '</td><th scope="row"><button class="player-link" data-player="' + esc(player.id) + '">' + esc(player.display) +
           '</button><div class="mobile rank-details"><span>M–K ' + record + '</span><span>Win Rate ' + rate + '</span><small>' + calibration + '</small></div>' +
           '</th><td>' + tierBadge(player.tier) + '</td><td class="desktop">' + calibration +
           '</td><td class="desktop numeric">' + record + '</td><td class="desktop numeric">' + rate + '</td></tr>';
@@ -52,7 +55,7 @@ export async function member(path) {
     }).join('');
     const caption = all ? 'Peringkat semua tier' : 'Peringkat Tier ' + selectedTier;
     return hero('Tierlist', 'Klub', 'Peringkat pemain Club OLDPREN', true) +
-      '<div class="board"><section aria-label="Peringkat pemain"><div class="tier-tabs" role="group" aria-label="Pilih tier">' + buttons +
+      '<div class="board"><section aria-label="Peringkat pemain"><div class="tier-tabs' + (pending ? ' has-pending' : '') + '" role="group" aria-label="Pilih tier">' + buttons +
       '</div><div class="ranking"><table><caption class="sr">' + caption + '</caption><thead><tr><th scope="col">#</th><th scope="col">Pemain</th><th scope="col">Tier</th><th scope="col" class="desktop">Kalibrasi</th><th scope="col" class="desktop">M–K</th><th scope="col" class="desktop">Win Rate</th></tr></thead>' +
       (groups || '<tbody><tr><td colspan="6">' + empty(all ? 'Belum ada pemain.' : 'Belum ada pemain di Tier ' + selectedTier + '.') + '</td></tr></tbody>') +
       '</table></div></section>' + sessionSummary() + '</div>';
@@ -60,7 +63,8 @@ export async function member(path) {
 
   function memberMatch(match, nicknames, queuePosition) {
     return '<article class="match"><div class="section-head">' + badge(queuePosition ? 'Antrean ' + queuePosition : match.score ? 'Skor resmi' : matchStatus[match.status]) +
-      (match.score ? '<strong class="result">' + scoreText(match.score) + '</strong>' : '') + '</div>' + teams(match, { nicknames }) + '</article>';
+      (match.score ? '<strong class="result">' + scoreText(match.score) + '</strong>' : '') + '</div>' + teams(match, { nicknames }) +
+      (queuePosition ? '<button type="button" class="button compact" data-request-replacement="' + esc(match.id) + '">Minta pengganti</button>' : '') + '</article>';
   }
 
   function courts(session) {
@@ -72,6 +76,19 @@ export async function member(path) {
         let queuePosition = 0;
         return '<article class="panel member-court"><h3>Lapangan ' + court + '</h3>' + (matches.length ? matches.sort((a, b) => a.status.localeCompare(b.status)).map(match => memberMatch(match, nicknames, match.status === 'queued' ? ++queuePosition : 0)).join('') : empty('Belum ada pertandingan.')) + '</article>';
       }).join('') + '</div></section>';
+  }
+
+  function replacementDialog(session, match) {
+    const dialog = popup('Minta pengganti · Lapangan ' + match.court, '<form class="stack" id="request-replacement">' +
+      '<label>Nama lo<select name="playerId" required><option value="">Pilih nama</option>' +
+      match.teams.flat().map(player => '<option value="' + esc(player.id) + '">' + esc(player.display) + '</option>').join('') +
+      '</select></label><p class="muted">Host akan cek permintaan dan pilih pengganti.</p>' +
+      '<button class="button solid">Kirim ke host</button></form>');
+    bindForm('request-replacement', async form => {
+      await api(endpoint + '/replacement', { sessionId: session.id, matchId: match.id, playerId: form.get('playerId') });
+      dialog.close();
+      feedback('Permintaan dikirim ke host.');
+    }, dialog);
   }
 
   function history() {
@@ -133,6 +150,8 @@ export async function member(path) {
       root.querySelector('[data-tier="' + selectedTier + '"]')?.focus();
     }));
     root.querySelectorAll('[data-player]').forEach(control => control.addEventListener('click', () => profile(control.dataset.player)));
+    root.querySelectorAll('[data-request-replacement]').forEach(control => control.addEventListener('click', () =>
+      replacementDialog(current, current.matches.find(match => match.id === control.dataset.requestReplacement))));
     bindForm('signup', async form => {
       data = await api(endpoint + '/signup', { date: data.signup.date, playerId: form.get('player') });
       render();
