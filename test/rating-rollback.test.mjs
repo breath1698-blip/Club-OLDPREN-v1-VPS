@@ -10,15 +10,15 @@ test('fractional monthly gains keep their order and small positive winners count
   assert.deepEqual(winners([0.1 + 0.2, 0.3]), [0, 1]);
 });
 
-for (const scenario of ['three-game placement', 'host tier override']) {
-  test(`rollback keeps five-game legacy calibration after ${scenario}`, () => {
+for (const scenario of ['three-game placement', 'host tier override']) for (const ratingVersion of [2, undefined]) {
+  test(`rollback keeps five-game legacy calibration after ${scenario}, prior version ${ratingVersion}`, () => {
     const players = [
       {id:'a', ...(scenario === 'three-game placement' ? {calibrationTarget:3} : {
         tierAdjustments:[{after:2, tier:'A', at:'2026-11-24T08:00:00Z'}],
       })},
       ...['b','c','d'].map(id => ({id, initialTier:'F'})),
     ];
-    const matches = Array.from({length:6}, (_, i) => ({ratingVersion:2, finishOrder:i+1,
+    const matches = Array.from({length:6}, (_, i) => ({ratingVersion, finishOrder:i+1,
       finishedAt:'2026-11-24T08:00:00Z', teams:[['a','b'],['c','d']], score:[21,19]}));
     const replay = (roster, results) => standings({players:roster, sessions:[{matches:results}]}, ['2026-11']).get('a');
     const oldPlayers = players.map(({calibrationTarget, tierAdjustments, ...player}) => player);

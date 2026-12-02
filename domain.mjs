@@ -172,6 +172,8 @@ export function standings(club, awardMonths = []) {
         if (before !== after) player.history.push({ date: match.finishedAt, from: before, to: after });
       }
     });
+    // Placement establishes a new-scale baseline even when all results are unversioned.
+    seenV2 ||= match.teams.flat().some(playerId => strength.get(playerId).placements.length === 3);
   }
   applyAdjustments(Infinity);
   return strength;
