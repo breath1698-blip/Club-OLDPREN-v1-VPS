@@ -1,4 +1,6 @@
 import { randomUUID, randomInt } from 'node:crypto';
+import { activeTournamentLegs, balancedTeams, buildTournament, groupStandings, namedTeams, recordTournamentScore, tournamentCourts,
+  tournamentTeamName } from './tournament.mjs';
 
 export const newClub = () => ({ players: [], sessions: [], signups: {}, sequence: 0 });
 export const id = randomUUID;
@@ -31,6 +33,7 @@ function validateSessionDate(club, date, now, sessionId) {
 const maxCourts = 20;
 // Sessions created before individually numbered courts stored only their count.
 const activeCourts = session => session.activeCourts ?? Array.from({ length: session.courts }, (_, i) => i + 1);
+const regularCourts = session => activeCourts(session).filter(court => !tournamentCourts(session).includes(court));
 
 function courtPlan(club, date) {
   const playerIds = (club.signups[date] ?? []).filter(playerId =>
@@ -195,7 +198,8 @@ export function standings(club, awardMonths = []) {
 
 const label = player => player.nickname ? player.name + ' (' + player.nickname + ')' : player.name;
 const byName = (left, right) => label(left).localeCompare(label(right), 'id');
-const activeIds = session => new Set(session.matches.filter(match => match.status === 'active').flatMap(match => match.teams.flat()));
+const activeIds = session => new Set([...session.matches.filter(match => match.status === 'active'), ...activeTournamentLegs(session)]
+  .flatMap(match => match.teams.flat()));
 const queuedIds = session => new Set(session.matches.filter(match => match.status === 'queued').flatMap(match => match.teams.flat()));
 const courtQueue = (session, court) => session.matches.filter(match => match.court === court && match.status === 'queued');
 const playerReady = (club, session, playerId) => session.attendance[playerId]?.status === 'ready' && club.players.some(player => player.id === playerId && !player.archived);
@@ -346,7 +350,9 @@ export function applyHost(club, data, now, host) {
     requireRule(typeof data.archived === 'boolean', 'Pilih status pemain.');
     const session = club.sessions.find(item => !item.closed);
     if (data.archived && session) {
-      requireRule(!activeIds(session).has(player.id) && !queuedIds(session).has(player.id), 'Selesaikan atau batalkan laga pemain ini dulu.', 409);
+      requireRule(!activeIds(session).has(player.id) && !queuedIds(session).has(player.id) &&
+        !(session.tournament?.status === 'running' && session.tournament.teams.some(team => team.players.includes(player.id))),
+      'Pemain masih terjadwal main atau ikut turnamen.', 409);
       if (session.attendance[player.id]) session.attendance[player.id].status = 'left';
     }
     player.archived = data.archived;
@@ -354,6 +360,8 @@ export function applyHost(club, data, now, host) {
   }
   if (action === 'removeSignup') {
     requireRule(data.date === signupTuesday(club, now), 'Daftar sesi sudah berganti.', 409);
+    requireRule(!club.sessions.some(session => session.date === data.date && session.tournament?.status === 'running' &&
+      session.tournament.teams.some(team => team.players.includes(data.playerId))), 'Pemain sudah ikut turnamen sesi ini.', 409);
     club.signups[data.date] = (club.signups[data.date] ?? []).filter(playerId => playerId !== data.playerId);
     return;
   }
@@ -368,6 +376,18 @@ export function applyHost(club, data, now, host) {
 
   const session = club.sessions.find(item => item.id === data.sessionId);
   requireRule(session, 'Sesi tidak ditemukan.', 404);
+  if (action === 'tournamentDeleteCancelled') {
+    requireRule(typeof data.tournamentId === 'string' && data.tournamentId.length > 0, 'Pilih turnamen yang dibatalkan.');
+    const archived = session.pastTournaments ?? [];
+    const index = archived.findIndex(tournament => tournament.id === data.tournamentId && tournament.status === 'cancelled');
+    if (index >= 0) archived.splice(index, 1);
+    else {
+      requireRule(session.tournament?.id === data.tournamentId && session.tournament.status === 'cancelled',
+        'Hanya turnamen yang dibatalkan yang bisa dihapus.', 409);
+      delete session.tournament;
+    }
+    return;
+  }
   if (action === 'deleteMatch') {
     const index = session.matches.findIndex(item => item.id === data.matchId);
     const match = session.matches[index];
@@ -399,6 +419,7 @@ export function applyHost(club, data, now, host) {
   }
 
   requireRule(!session.closed, 'Sesi sudah ditutup.', 409);
+  if (typeof action === 'string' && action.startsWith('tournament')) return applyTournament(club, session, data, now);
   if (action === 'activateCourt' || action === 'deactivateCourt') {
     const court = data.court;
     requireRule(Number.isInteger(court) && court >= 1 && court <= maxCourts, 'Pilih nomor lapangan antara 1 dan ' + maxCourts + '.');
@@ -408,6 +429,8 @@ export function applyHost(club, data, now, host) {
       session.activeCourts = [...current, court].sort((a,b) => a-b);
     } else {
       requireRule(current.includes(court), 'Lapangan ini sudah nonaktif.', 409);
+      requireRule(!tournamentCourts(session).includes(court) && (!session.tournament || session.tournament.status !== 'running' ||
+        regularCourts(session).length > 1), 'Turnamen masih memakai pembagian lapangan ini.', 409);
       requireRule(!session.matches.some(m => m.court === court && ['active','queued'].includes(m.status)), 'Selesaikan atau batalkan laga di lapangan ini dulu.', 409);
       session.activeCourts = current.filter(n => n !== court);
     }
@@ -415,6 +438,7 @@ export function applyHost(club, data, now, host) {
     return;
   }
   if (action === 'rescheduleSession') {
+    requireRule(!session.tournament && !session.pastTournaments?.length, 'Tanggal terkunci setelah turnamen dibuka.', 409);
     requireRule(!session.matches.some(match => match.startedAt), 'Tanggal terkunci setelah pertandingan pertama dimulai.', 409);
     const date = validateSessionDate(club, data.date, now, session.id);
     if (date !== session.date) for (const match of session.matches.filter(item => item.status === 'queued')) {
@@ -426,6 +450,7 @@ export function applyHost(club, data, now, host) {
     return;
   }
   if (action === 'closeSession') {
+    requireRule(session.tournament?.status !== 'running', 'Selesaikan atau batalkan turnamen sebelum menutup sesi.', 409);
     requireRule(!session.matches.some(match => match.status === 'active'), 'Selesaikan atau batalkan pertandingan aktif dulu.', 409);
     const stamp = now.toISOString();
     session.closed = true;
@@ -459,7 +484,7 @@ export function applyHost(club, data, now, host) {
       requireRule(match.revision === data.revision, 'Data berubah di perangkat lain. Muat ulang lalu coba lagi.', 409);
     }
     const court = match?.court ?? data.court;
-    requireRule(activeCourts(session).includes(court), 'Lapangan tidak valid.');
+    requireRule(regularCourts(session).includes(court), 'Pilih lapangan sesi reguler.');
     const { teams } = data;
     requireRule(Array.isArray(teams) && teams.length === 2 && teams.every(team => Array.isArray(team) && team.length === 2), 'Isi dua pemain untuk setiap tim.');
     const players = teams.flat();
@@ -494,7 +519,7 @@ export function applyHost(club, data, now, host) {
       if (match.confirmedReplacements) match.confirmedReplacements = match.confirmedReplacements.filter(playerId => playerId !== data.playerId);
     } else {
       const court = data.court;
-      requireRule(activeCourts(session).includes(court) && court !== match.court, 'Pilih lapangan aktif lain.');
+      requireRule(regularCourts(session).includes(court) && court !== match.court, 'Pilih lapangan reguler lain.');
       requireRule(!session.matches.some(item => item.court === court && ['active', 'queued'].includes(item.status)), 'Lapangan tujuan sudah dipakai atau memiliki antrean.', 409);
       requireRule(data.start === undefined || typeof data.start === 'boolean', 'Pilihan mulai laga tidak valid.');
       requireRule(!data.start || canStart(club, session, match), 'Ada pemain yang sedang main atau belum siap.', 409);
@@ -507,6 +532,7 @@ export function applyHost(club, data, now, host) {
   }
   if (action === 'startMatch') {
     requireRule(match.status === 'queued', 'Pertandingan sudah berjalan atau selesai.', 409);
+    requireRule(regularCourts(session).includes(match.court), 'Lapangan dipakai turnamen.', 409);
     requireRule(match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
     requireRule(!session.matches.some(item => item.court === match.court && item.status === 'active'), 'Lapangan masih dipakai.', 409);
     const first = courtQueue(session, match.court)[0];
@@ -526,7 +552,7 @@ export function applyHost(club, data, now, host) {
       if (playerReady(club, session, playerId)) session.attendance[playerId].since = match.finishedAt;
     }
     const released = new Set(match.teams.flat());
-    for (const court of activeCourts(session)) {
+    for (const court of regularCourts(session)) {
       if (session.matches.some(item => item.court === court && item.status === 'active')) continue;
       const next = courtQueue(session, court)[0];
       if (next && (court === match.court || next.teams.flat().some(id => released.has(id))) &&
@@ -542,6 +568,150 @@ export function applyHost(club, data, now, host) {
     return;
   }
   throw new RuleError('Tindakan tidak dikenal.');
+}
+
+function applyTournament(club, session, data, now) {
+  const { action } = data;
+  if (['tournamentOpen', 'tournamentRedraw', 'tournamentSetTeams'].includes(action)) {
+    const edit = action !== 'tournamentOpen';
+    requireRule(edit ? session.tournament?.status === 'running' && session.tournament.id === data.tournamentId &&
+      !session.tournament.matches.some(match => match.legs.length) :
+      !session.tournament || session.tournament.status === 'cancelled',
+    edit ? 'Turnamen sudah berubah atau tim sudah dipakai untuk menyusun laga.' : 'Sesi ini sudah punya turnamen.', 409);
+    const format = edit ? session.tournament.format : data.format;
+    const playerIds = edit ? session.tournament.teams.flatMap(team => team.players) : data.playerIds;
+    const courts = edit ? session.tournament.courts : data.courts;
+    const teamSize = edit ? (session.tournament.teamSize ?? 4) : (data.teamSize ?? 4);
+    const teamMode = action === 'tournamentSetTeams' ? 'manual' : action === 'tournamentRedraw' ? 'auto' : (data.teamMode ?? 'auto');
+    requireRule(teamMode === 'auto' || teamMode === 'manual', 'Pilih susunan tim manual atau otomatis.');
+    requireRule(teamSize === 2 || teamSize === 4, 'Pilih tim berisi dua atau empat orang.');
+    requireRule(['single', 'double', 'groups'].includes(format), 'Pilih format turnamen.');
+    const minimum = (format === 'single' ? 2 : 4) * teamSize;
+    requireRule(Array.isArray(playerIds) && playerIds.length >= minimum && playerIds.length <= 100 &&
+      playerIds.length % teamSize === 0 && new Set(playerIds).size === playerIds.length,
+    'Pilih minimal ' + minimum + ' peserta dalam kelipatan ' + teamSize + ' (maksimal 100).');
+    const registered = new Set(club.signups[session.date] ?? []);
+    const entrants = club.players.filter(player => !player.archived && registered.has(player.id) && playerIds.includes(player.id));
+    requireRule(entrants.length === playerIds.length, 'Hanya pemain aktif yang sudah daftar untuk sesi ini boleh ikut.', 409);
+    const numbers = activeCourts(session);
+    requireRule(Array.isArray(courts) && courts.length > 0 && courts.length < numbers.length &&
+      new Set(courts).size === courts.length && courts.every(court => numbers.includes(court)),
+    'Pilih lapangan turnamen dan sisakan minimal satu lapangan reguler.');
+    requireRule(!session.matches.some(match => courts.includes(match.court) && ['active', 'queued'].includes(match.status)),
+      'Lapangan turnamen masih punya laga reguler atau antrean.', 409);
+    let teams;
+    if (teamMode === 'manual') {
+      const groups = data.teamAssignments;
+      requireRule(Array.isArray(groups) && groups.length === playerIds.length / teamSize &&
+        groups.every(group => Array.isArray(group) && group.length === teamSize), 'Setiap tim harus berisi tepat ' + teamSize + ' pemain.');
+      const assigned = groups.flat();
+      requireRule(new Set(assigned).size === playerIds.length && assigned.every(id => playerIds.includes(id)),
+        'Tempatkan setiap peserta yang dipilih di tepat satu tim.');
+      teams = namedTeams(groups);
+    } else {
+      const stats = standings(club);
+      const rated = entrants.map(({ id }) => ({ id, ...stats.get(id), tier: visibleTier(stats.get(id)) }));
+      teams = balancedTeams(rated, rated.length / teamSize);
+    }
+    const tournament = buildTournament(format, teams, [...courts].sort((a, b) => a - b), teamSize);
+    tournament.id = id();
+    tournament.teamMode = teamMode;
+    tournament.names = Object.fromEntries(entrants.map(player => [player.id, label(player)]));
+    if (!edit && session.tournament?.status === 'cancelled') archiveTournament(session);
+    session.tournament = tournament;
+    return;
+  }
+
+  const tournament = session.tournament;
+  if (action === 'tournamentCancel') {
+    requireRule(tournament && tournament.id === data.tournamentId, 'Turnamen sudah berubah.', 409);
+    archiveTournament(session);
+    delete session.tournament;
+    return;
+  }
+  requireRule(tournament?.status === 'running' && tournament.id === data.tournamentId, 'Turnamen sudah berubah atau selesai.', 409);
+  if (action === 'tournamentSwapPlayers') {
+    const picks = data.players;
+    requireRule(Array.isArray(picks) && picks.length === 2 && picks[0]?.teamId !== picks[1]?.teamId,
+      'Pilih dua pemain dari tim yang berbeda.');
+    const teams = picks.map(pick => tournament.teams.find(team => team.id === pick?.teamId && team.players.includes(pick.playerId)));
+    requireRule(teams.every(Boolean), 'Susunan tim sudah berubah. Muat ulang lalu coba lagi.', 409);
+    const pending = tournament.matches.filter(match => ['paired', 'tied'].includes(match.status) &&
+      match.sides.some(id => teams.some(team => team.id === id)));
+    requireRule(pending.every(match => match.legs.every(leg => leg.status === 'waiting')),
+      'Selesaikan pertemuan yang masih berjalan sebelum menukar pemain.', 409);
+    const replacements = new Map(picks.map((pick, i) => [pick.playerId, picks[1 - i].playerId]));
+    for (const team of teams) team.players = team.players.map(id => replacements.get(id) ?? id);
+    for (const match of pending) for (const leg of match.legs) {
+      if (!leg.teams.some(pair => pair.some(id => replacements.has(id)))) continue;
+      leg.teams = leg.teams.map(pair => pair.map(id => replacements.get(id) ?? id));
+      leg.revision++;
+    }
+    return;
+  }
+  const match = tournament.matches.find(item => item.id === data.matchId);
+  requireRule(match && ['ready', 'paired', 'tied'].includes(match.status), 'Pertemuan belum siap atau sudah selesai.', 409);
+  const legWaiting = teams => ({ teams, status: 'waiting', court: null, score: null, revision: 0 });
+  if (action === 'tournamentPrepare') {
+    requireRule(tournament.teamSize === 2 && match.status === 'ready', 'Laga sudah disiapkan atau memilih pasangan masih diperlukan.', 409);
+    match.legs.push(legWaiting(match.sides.map(side => tournament.teams.find(team => team.id === side).players)));
+    match.status = 'paired';
+    return;
+  }
+  if (action === 'tournamentPairs' || action === 'tournamentTiebreak') {
+    requireRule(tournament.teamSize !== 2, 'Tim ini sudah berupa pasangan ganda.', 409);
+    const tiebreak = action === 'tournamentTiebreak';
+    requireRule(tiebreak ? match.status === 'tied' : match.status === 'ready', 'Susunan pasangan sudah berubah.', 409);
+    const rosters = match.sides.map(side => tournament.teams.find(team => team.id === side).players);
+    const { pairs } = data;
+    requireRule(Array.isArray(pairs) && pairs.length === 2 && pairs.every((pair, i) =>
+      Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1] && pair.every(player => rosters[i].includes(player))),
+    'Pilih dua pemain berbeda dari setiap tim.');
+    match.legs.push(legWaiting(pairs));
+    if (!tiebreak) match.legs.push(legWaiting(rosters.map((team, i) => team.filter(player => !pairs[i].includes(player)))));
+    match.status = 'paired';
+    return;
+  }
+  const leg = match.legs[data.legIndex];
+  requireRule(leg && Number.isInteger(data.legIndex) && leg.revision === data.revision, 'Laga ganda sudah berubah.', 409);
+  if (action === 'tournamentAssign' || action === 'tournamentStart') {
+    requireRule(leg.status === 'waiting' && tournament.courts.includes(data.court), 'Pilih lapangan turnamen untuk laga yang menunggu.', 409);
+    if (action === 'tournamentStart') {
+      requireRule(!activeTournamentLegs(session).some(item => item.court === data.court), 'Lapangan masih dipakai.', 409);
+      requireRule(!tournament.matches.some(other => other !== match && other.status !== 'done' &&
+        other.sides.some(team => match.sides.includes(team)) && other.legs.some(leg => ['active', 'done'].includes(leg.status))),
+      'Salah satu tim masih punya pertemuan yang harus diselesaikan.', 409);
+      requireRule(canStart(club, session, leg), 'Semua pemain harus siap main dan bebas dari laga lain.', 409);
+      leg.status = 'active';
+    }
+    leg.court = data.court;
+  } else if (action === 'tournamentStop') {
+    requireRule(leg.status === 'active', 'Laga ganda sudah berhenti.', 409);
+    leg.status = 'waiting';
+  } else if (action === 'tournamentScore') {
+    requireRule(leg.status === 'active', 'Mulai laga ganda sebelum memasukkan skor.', 409);
+    requireRule(validScore(data.score) && data.score.every(value => value <= 999), 'Isi dua skor akhir berbeda antara 0 dan 999.');
+    if (data.legIndex === 2) {
+      requireRule(Math.abs(data.score[0] - data.score[1]) === 2, 'Laga penentu berakhir saat satu tim unggul tepat 2 poin.');
+    }
+    recordTournamentScore(tournament, match, leg, data.score);
+  } else {
+    throw new RuleError('Tindakan turnamen tidak dikenal.');
+  }
+  leg.revision++;
+}
+
+function archiveTournament(session) {
+  const tournament = session.tournament;
+  if (!tournament.matches.some(match => match.legs.some(leg => leg.score))) return;
+  if (tournament.status !== 'finished') {
+    tournament.status = 'cancelled';
+    for (const match of tournament.matches) {
+      if (!['done', 'bye'].includes(match.status)) match.status = 'cancelled';
+      for (const leg of match.legs) if (leg.status !== 'done') leg.status = 'cancelled';
+    }
+  }
+  (session.pastTournaments ??= []).push(tournament);
 }
 
 export function addSignup(club, data, now) {
@@ -577,6 +747,20 @@ export function clubView(club, now, host = false) {
     };
   });
   const active = roster.filter(player => !player.archived);
+  const rosterById = new Map(roster.map(player => [player.id, player]));
+  function tournamentView(tournament) {
+    // Older draws interleaved team IDs across groups. Relabel them at display time without changing fixtures.
+    const teams = tournament.groups ? tournament.groups.flat().map((id, index) => ({
+      ...tournament.teams.find(team => team.id === id), name: tournamentTeamName(index),
+    })) : tournament.teams;
+    return {
+      ...tournament, teams, standings: tournament.groups?.map((_, i) => groupStandings(tournament, i)),
+      playerStats: Object.fromEntries(tournament.teams.flatMap(team => team.players).map(id => {
+        const { name, nickname, tier, wins, games, gender } = rosterById.get(id);
+        return [id, { shortName: nickname || name.split(' ')[0], tier, wins, games, ...(host ? { gender } : {}) }];
+      })),
+    };
+  }
   const rankByTier = {};
   const ranked = active.slice().sort((left, right) => {
     if (left.tier === '?' && right.tier === '?') return byName(left, right);
@@ -594,11 +778,13 @@ export function clubView(club, now, host = false) {
     ...(sessionPlan ? { sessionDate: sessionPlan.date, sessionMinDate: day(now), suggestedSessionCourts: sessionPlan.courts } : {}),
     signup,
     sessions: club.sessions.slice().reverse().map(session => ({
-      id: session.id, date: session.date, courts: session.courts, activeCourts: activeCourts(session), closed: session.closed,
+      id: session.id, date: session.date, courts: session.courts, activeCourts: activeCourts(session),
+      tournamentCourts: tournamentCourts(session), tournament: session.tournament ? tournamentView(session.tournament) : null,
+      pastTournaments: (session.pastTournaments ?? []).map(tournamentView), closed: session.closed,
       present: active.filter(player => ['ready', 'rest'].includes(session.attendance[player.id]?.status)).length,
       ...(host ? {
         attendance: session.attendance, registered: club.signups[session.date] ?? [],
-        canReschedule: !session.closed && !session.matches.some(match => match.startedAt),
+        canReschedule: !session.closed && !session.tournament && !session.pastTournaments?.length && !session.matches.some(match => match.startedAt),
       } : {}),
       matches: session.matches.filter(match => host || !match.scoreDeleted).map(match => ({
         id: match.id, court: match.court, status: match.status, finishedAt: match.finishedAt,

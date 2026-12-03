@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim AS base
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
-COPY main.mjs server.mjs domain.mjs ./
+COPY main.mjs server.mjs domain.mjs tournament.mjs ./
 COPY public/ ./public/
 FROM base AS tested
 COPY test/ ./test/
