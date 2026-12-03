@@ -189,6 +189,11 @@ const canStart = (club, session, match) => {
   const active = activeIds(session);
   return match.teams.flat().every(playerId => !active.has(playerId) && playerReady(club, session, playerId));
 };
+const pendingReplacement = match => Boolean(match.replacementRequests?.length);
+function requireStartOverride(match, data) {
+  requireRule(!pendingReplacement(match) || (data.revision === match.revision && data.startWithReplacement === true),
+    'Ada permintaan pengganti. Muat ulang lalu konfirmasi jika tetap ingin mulai.', 409);
+}
 function startMatch(match, now) {
   match.status = 'active';
   match.startedAt = now.toISOString();
@@ -463,6 +468,7 @@ export function applyHost(club, data, now, host) {
       requireRule(!session.matches.some(item => item.court === court && ['active', 'queued'].includes(item.status)), 'Lapangan tujuan sudah dipakai atau memiliki antrean.', 409);
       requireRule(data.start === undefined || typeof data.start === 'boolean', 'Pilihan mulai laga tidak valid.');
       requireRule(!data.start || canStart(club, session, match), 'Ada pemain yang sedang main atau belum siap.', 409);
+      if (data.start) requireStartOverride(match, data);
       match.court = court;
       if (data.start) startMatch(match, now);
     }
@@ -474,8 +480,9 @@ export function applyHost(club, data, now, host) {
     requireRule(data.revision === undefined || match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
     requireRule(!session.matches.some(item => item.court === match.court && item.status === 'active'), 'Lapangan masih dipakai.', 409);
     const first = courtQueue(session, match.court)[0];
-    requireRule(first === match || (data.skipBlocked === true && !canStart(club, session, first)), 'Antrean pertama harus mulai dulu jika semua pemain siap.', 409);
+    requireRule(first === match || (data.skipBlocked === true && (pendingReplacement(first) || !canStart(club, session, first))), 'Antrean pertama harus mulai dulu jika semua pemain siap.', 409);
     requireRule(canStart(club, session, match), 'Ada pemain yang sedang main atau belum siap.', 409);
+    requireStartOverride(match, data);
     startMatch(match, now);
     return;
   }
@@ -489,7 +496,7 @@ export function applyHost(club, data, now, host) {
       if (playerReady(club, session, playerId)) session.attendance[playerId].since = match.finishedAt;
     }
     const next = courtQueue(session, match.court)[0];
-    if (next && canStart(club, session, next)) startMatch(next, now);
+    if (next && !pendingReplacement(next) && canStart(club, session, next)) startMatch(next, now);
     return;
   }
   if (action === 'cancelMatch') {
@@ -515,7 +522,10 @@ export function requestReplacement(club, { sessionId, matchId, playerId }) {
   const match = session?.matches.find(item => item.id === matchId && item.status === 'queued');
   requireRule(match && match.teams.flat().includes(playerId), 'Nama ini sudah tidak ada di antrean.', 409);
   const requests = match.replacementRequests ??= [];
-  if (!requests.includes(playerId)) requests.push(playerId);
+  if (!requests.includes(playerId)) {
+    requests.push(playerId);
+    match.revision++;
+  }
 }
 
 export function clubView(club, now, host = false) {

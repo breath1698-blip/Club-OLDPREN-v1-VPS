@@ -555,14 +555,37 @@ test('host bisa melewati antrean yang tertahan dan memproses permintaan penggant
   assert.equal((await f.request('/api/club/palsu/replacement', request)).status, 404);
   for (let i = 0; i < 2; i++) assert.equal((await f.request(route, request)).status, 200);
   const hostView = (await f.request('/api/host', undefined, s.cookie)).value;
-  assert.deepEqual(hostView.sessions[0].matches.find(match => match.id === blocked).replacementRequests, [s.players[0]]);
+  const queued = hostView.sessions[0].matches.find(match => match.id === blocked);
+  assert.deepEqual(queued.replacementRequests, [s.players[0]]);
+  assert.equal(queued.revision, 1, 'retrying the same request must not bump the revision twice');
   assert.doesNotMatch(JSON.stringify((await f.members()).value), /"replacementRequests"/);
   await s.write({ ...start, skipBlocked: true });
   const teams = [[s.players[11], s.players[4]], s.players.slice(5, 7)];
-  const view = await s.write({ ...request, action: 'editQueuedMatch', revision: 0, teams });
+  const view = await s.write({ ...request, action: 'editQueuedMatch', revision: queued.revision, teams });
   assert.deepEqual(view.sessions[0].matches.find(match => match.id === blocked).replacementRequests, []);
   await s.finish(ready);
   assert.equal((await f.members()).value.sessions[0].matches.find(match => match.id === blocked).status, 'active');
+});
+
+test('permintaan pengganti menghentikan mulai otomatis dan membatalkan kontrol host lama', async t => {
+  const f = await fixture(t), s = await sessionWithPlayers(f, 8);
+  const active = await s.create();
+  await s.start(active);
+  const matchId = await s.create(1, [s.players.slice(4, 6), s.players.slice(6, 8)]);
+  const start = { action: 'startMatch', sessionId: s.sessionId, matchId };
+  const move = { ...start, action: 'moveQueuedMatch', court: 2, start: true };
+  assert.equal((await f.request('/api/club/' + groupKey + '/replacement', { ...start, playerId: s.players[4] })).status, 200);
+  assert.equal((await s.act({ ...move, revision: 0 })).status, 409);
+  assert.equal((await s.act({ ...move, revision: 1 })).status, 409);
+  assert.equal((await s.act({ ...move, revision: 1, startWithReplacement: true, court: 1 })).status, 400);
+  await s.finish(active);
+  const queued = (await f.request('/api/host', undefined, s.cookie)).value.sessions[0].matches.find(match => match.id === matchId);
+  assert.equal(queued.status, 'queued');
+  assert.equal((await s.act({ ...start, revision: 0 })).status, 409);
+  assert.equal((await s.act(start)).status, 409);
+  assert.equal((await s.act({ ...start, revision: queued.revision })).status, 409);
+  const view = await s.write({ ...move, revision: queued.revision, startWithReplacement: true });
+  assert.equal(view.sessions[0].matches.find(match => match.id === matchId).status, 'active');
 });
 
 test('edit tier oleh host berlaku sesudah laga lama dan tidak menambah MVP', async t => {

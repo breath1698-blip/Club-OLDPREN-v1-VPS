@@ -130,8 +130,8 @@ export async function host() {
         actionButton('Tandai sudah dilihat', { ...common, action: 'dismissReplacement', playerId: player.id }, 'button compact') + '</div>').join('') +
       '<div class="actions">' +
       (match.status === 'active' ? actionButton('Selesaikan laga', { ...common, action: 'finishMatch' }, 'button solid compact') :
-        startAllowed && !blockers.length ? actionButton(queuePosition > 1 ? 'Mulai laga ini dulu' : 'Mulai laga',
-          { ...common, action: 'startMatch', skipBlocked: queuePosition > 1 }, 'button solid compact') : '') +
+        startAllowed && !blockers.length ? actionButton(requests.length ? 'Tetap mulai tanpa pengganti' : queuePosition > 1 ? 'Mulai laga ini dulu' : 'Mulai laga',
+          { ...common, action: 'startMatch', skipBlocked: queuePosition > 1, startWithReplacement: requests.length > 0 }, 'button solid compact') : '') +
       (queuePosition ? button('Ganti pemain', 'type="button" data-edit-queue="' + esc(match.id) + '"', 'button compact') : '') +
       (queuePosition && emptyCourts(session).length ? button('Pindah lapangan', 'type="button" data-move-queue="' + esc(match.id) + '"', 'button compact') : '') +
       actionButton('Batalkan', { ...common, action: 'cancelMatch', expectedStatus: match.status }, 'button compact') + '</div></section>';
@@ -152,21 +152,23 @@ export async function host() {
         return '<article class="panel court"><h3>Lapangan ' + court + '</h3>' +
           (active ? courtMatch(session, active, nicknames, 0, false) : empty('Lapangan kosong.')) +
           (queue.length ? '<h4>Antrean (' + queue.length + '/2)</h4>' + queue.map((match, index) => courtMatch(session,
-            match, nicknames, index + 1, !active && (index === 0 || blockers[0].length > 0), blockers[index])).join('') : '') +
+            match, nicknames, index + 1, !active && (index === 0 || blockers[0].length > 0 || queue[0].replacementRequests.length > 0), blockers[index])).join('') : '') +
           (queue.length < 2 ? button('Susun laga', 'type="button" data-court="' + court + '"', 'button full') : '') + '</article>';
       }).join('') + '</div></section>';
   }
 
   function moveQueue(session, match) {
     const blockers = queueBlockers(session, match, activePlayerCourts(session));
+    const pending = match.replacementRequests.length > 0;
     const dialog = popup('Pindah dari Lapangan ' + match.court, '<form class="stack" id="move-queue">' +
       '<label>Lapangan kosong<select name="court">' + emptyCourts(session).map(court =>
         '<option value="' + court + '">Lapangan ' + court + '</option>').join('') + '</select></label>' +
       (blockers.length ? '<p class="muted">' + esc(blockers.join(' · ')) + '</p>' :
-        '<label class="attendance-check"><input type="checkbox" name="start">Langsung mulai setelah pindah</label>') +
+        '<label class="attendance-check"><input type="checkbox" name="start">' +
+          (pending ? 'Tetap mulai tanpa pengganti setelah pindah' : 'Langsung mulai setelah pindah') + '</label>') +
       '<button class="button solid">Pindah lapangan</button></form>');
     bindForm('move-queue', form => update({ action: 'moveQueuedMatch', sessionId: session.id, matchId: match.id,
-      revision: match.revision, court: Number(form.get('court')), start: form.has('start') }, dialog), dialog);
+      revision: match.revision, court: Number(form.get('court')), start: form.has('start'), startWithReplacement: pending && form.has('start') }, dialog), dialog);
   }
 
   function manageCourts(session) {
