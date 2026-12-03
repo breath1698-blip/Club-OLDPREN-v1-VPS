@@ -9,15 +9,71 @@ export async function member(path) {
   let data = await api(endpoint);
   let selectedTier = 'all';
 
-  function signup() {
+  function signup(choices) {
     const listed = data.players.filter(player => data.signup.playerIds.includes(player.id)).sort((a, b) => a.display.localeCompare(b.display, 'id'));
-    const choices = data.players.filter(player => !data.signup.playerIds.includes(player.id)).sort((a, b) => a.display.localeCompare(b.display, 'id'));
-    const options = choices.map(player => '<option value="' + esc(player.id) + '">' + esc(player.display) + '</option>').join('');
     return '<section class="panel signup-panel"><div class="section-head"><div><h2>Daftar main</h2><p>Saran ' + data.signup.courts + ' lapangan</p></div>' + badge(listed.length + ' terdaftar') + '</div>' +
-      (choices.length ? '<form class="signup-form" id="signup"><label>Nama lo<select name="player" required><option value="">Pilih nama</option>' + options + '</select></label><button class="button solid">Daftar main</button></form>' :
+      (choices.length ? '<form class="signup-form" id="signup"><label>Nama lo<input type="search" name="nama" ' +
+        'placeholder="Ketik nama atau panggilan" autocomplete="off" maxlength="160"></label>' +
+        '<div class="signup-results"><p id="signup-search-status" class="muted" role="status"></p>' +
+        '<ul class="signup-matches" aria-label="Hasil pencarian nama" hidden></ul></div>' +
+        '<button type="submit" class="button solid" disabled>Daftar main</button></form>' :
         empty(data.players.length ? 'Semua nama di roster sudah terdaftar.' : 'Host belum mengisi roster pemain.')) +
       (listed.length ? '<ul class="name-list">' + listed.map(player => '<li>' + esc(player.display) + '</li>').join('') + '</ul>' : '<p class="muted">Belum ada yang daftar.</p>') +
       '</section>';
+  }
+
+  function bindSignup(choices, date) {
+    const form = root.querySelector('#signup');
+    if (!form) return;
+    const search = form.elements.nama;
+    const submit = form.querySelector('button[type="submit"]');
+    const results = form.querySelector('.signup-matches');
+    const status = form.querySelector('#signup-search-status');
+    const searchKey = value => value.trim().toLocaleLowerCase('id').replace(/\s+/g, ' ');
+    const names = choices.map(player => ({ player, key: searchKey(player.display) }));
+    let selectedId;
+
+    function showMatches() {
+      const query = searchKey(search.value);
+      const matches = query ? names.filter(({ key }) => key.includes(query)) : [];
+      results.innerHTML = matches.map(({ player }) => '<li><button type="button" data-signup-player="' +
+        esc(player.id) + '">' + esc(player.display) + '</button></li>').join('');
+      results.hidden = matches.length === 0;
+      status.textContent = query ? (matches.length ? matches.length + ' nama cocok. Pilih nama lo.' : 'Nama tidak ditemukan.') : '';
+    }
+
+    search.addEventListener('input', () => {
+      selectedId = undefined;
+      submit.disabled = true;
+      showMatches();
+    });
+    search.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing || results.hidden || results.childElementCount !== 1) return;
+      event.preventDefault();
+      results.querySelector('button').click();
+    });
+    results.addEventListener('click', event => {
+      const id = event.target.closest('button')?.dataset.signupPlayer;
+      const player = choices.find(item => item.id === id);
+      if (!player) return;
+      search.value = player.display;
+      selectedId = player.id;
+      results.hidden = true;
+      status.textContent = '';
+      submit.disabled = false;
+      submit.focus();
+    });
+    bindForm('signup', async () => {
+      if (!selectedId) return;
+      search.readOnly = true;
+      try {
+        data = await api(endpoint + '/signup', { date, playerId: selectedId });
+      } finally {
+        search.readOnly = false;
+      }
+      render();
+      feedback('Nama sudah masuk daftar main.');
+    });
   }
 
   function sessionSummary() {
@@ -149,7 +205,9 @@ export async function member(path) {
   function render() {
     const tab = ['sesi', 'riwayat', 'mvp'].includes(page()) ? page() : 'tierlist';
     const current = data.sessions.find(item => !item.closed);
-    const body = tab === 'sesi' ? hero('Sesi', 'Selasa', 'Pendaftaran untuk ' + dateText(data.signup.date) + ' (WIB)') + '<div class="stack">' + signup() +
+    const choices = tab === 'sesi' ? data.players.filter(player => !data.signup.playerIds.includes(player.id))
+      .sort((a, b) => a.display.localeCompare(b.display, 'id')) : [];
+    const body = tab === 'sesi' ? hero('Sesi', 'Selasa', 'Pendaftaran untuk ' + dateText(data.signup.date) + ' (WIB)') + '<div class="stack">' + signup(choices) +
       (current ? courts(current) : '<section class="panel"><h2>Lapangan</h2>' + empty('Host belum membuka sesi.') + '</section>') + '</div>' :
       tab === 'riwayat' ? history() : tab === 'mvp' ? monthlyMvp() : standings();
     layout('<div class="member-' + tab + '">' + body + '</div>', memberNav(tab), path);
@@ -161,11 +219,7 @@ export async function member(path) {
     root.querySelectorAll('[data-player]').forEach(control => control.addEventListener('click', () => profile(control.dataset.player)));
     root.querySelectorAll('[data-request-replacement]').forEach(control => control.addEventListener('click', () =>
       replacementDialog(current, current.matches.find(match => match.id === control.dataset.requestReplacement))));
-    bindForm('signup', async form => {
-      data = await api(endpoint + '/signup', { date: data.signup.date, playerId: form.get('player') });
-      render();
-      feedback('Nama sudah masuk daftar main.');
-    });
+    bindSignup(choices, data.signup.date);
   }
 
   function monthlyMvp() {
