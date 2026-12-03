@@ -25,13 +25,31 @@ test('four equals offer three truly distinct splits; pins keep their exact seat'
   assert.equal(f.options().length,2);
   assert.ok(f.options().every(teams=>teams.every(team=>team.filter(id=>f.ids.slice(0,2).includes(id)).length===1)));
 });
-test('longer wait wins, then fewer completed games; no busy or unavailable players',()=>{
+test('fewer completed games and longer wait win among ready players; unavailable players are excluded',()=>{
   const f=fixture(15), {ids,session}=f;
   session.matches.push({teams:[ids.slice(0,2),ids.slice(2,4)],status:'unscored',finishOrder:1},
     {teams:[ids.slice(6,8),ids.slice(8,10)],status:'active'}, {teams:[ids.slice(10,12),[ids[12],ids[13]]],status:'queued'});
   session.attendance[ids[0]].since='2026-11-24T09:55:00Z'; session.attendance[ids[1]].status='rest'; f.club.players[2].archived=true;
   for(const teams of f.options()) assert.deepEqual(new Set(teams.flat()),new Set([ids[0],ids[4],ids[5],ids[14]]));
 });
+test('first-timers get priority and a busy player can be pinned only for a future match', () => {
+  const f = fixture(11), { ids, session, club } = f;
+  session.matches.push({ teams: [ids.slice(0, 2), ids.slice(2, 4)], status: 'finished', finishOrder: 1 },
+    { teams: [ids.slice(0, 2), ids.slice(4, 6)], status: 'active' });
+  session.attendance[ids[2]].since = '2026-11-24T09:55:00Z';
+  const first = suggestOptions(club, session, Array(4).fill(null), () => 0, true)[0].flat();
+  assert.ok(first.every(id => ids.indexOf(id) >= 6));
+  const pinned = suggestOptions(club, session, [ids[0], null, null, null], () => 0, true)[0].flat();
+  assert.equal(pinned[0], ids[0]);
+  assert.ok(pinned.slice(1).every(id => ids.indexOf(id) >= 6));
+});
+test('one open slot considers the only balanced player even in a large tied pool', () => {
+  const f = fixture(21);
+  // With the deterministic shuffle the last candidate used to fall outside the 16-player sample.
+  for (const i of [0, 1, 2, 20]) f.club.players[i].initialTier = 'SS';
+  assert.deepEqual(f.options([...f.ids.slice(0, 3), null]), [[[f.ids[0], f.ids[1]], [f.ids[2], f.ids[20]]]]);
+});
+
 test('partner and opponent scoring is independent of team and player order',()=>{
   const f=fixture(4);const [a,b,c,d]=f.ids;
   f.session.matches.push({teams:[[a,b],[c,d]],status:'finished',finishOrder:1},{teams:[[a,c],[b,d]],status:'unscored',finishOrder:2});

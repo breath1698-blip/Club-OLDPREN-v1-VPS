@@ -91,6 +91,7 @@ nav a:not([aria-current]):hover { background: var(--background); }
 .mvp-winners { list-style: none; margin: 0; padding: 0; }
 .mvp-winners li { border-top: 1px solid var(--line); padding: 10px 0; font-size: 1.08rem; font-weight: 750; overflow-wrap: anywhere; }
 .tier-tabs { display: grid; grid-template-columns: minmax(62px, 1.4fr) repeat(8, minmax(0, 1fr)); gap: 5px; margin-bottom: 12px; }
+.tier-tabs.has-pending { grid-template-columns: minmax(62px, 1.4fr) repeat(9, minmax(0, 1fr)); }
 .tier-tabs button {
   min-height: 44px;
   padding-inline: 0;
@@ -162,6 +163,8 @@ select { max-width: 100%; }
 .host-list .actions { flex: 0 0 auto; }
 .host-list li[hidden] { display: none; }
 .attendance-check { display: flex; align-items: center; gap: 7px; min-height: 38px; }
+.attendance-filters { margin: 8px 0 12px; }
+.attendance-filters [aria-pressed="true"] { background: var(--lime); border-color: var(--lime); }
 .attendance-check input { width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--navy); }
 .attendance-person { display: flex; align-items: center; gap: 8px; }
 .attendance-person > div { min-width: 0; }
@@ -260,8 +263,8 @@ legend { padding-inline: 4px; font-weight: 800; }
   .rank-details small { flex-basis: 100%; font-size: .72rem; }
   .member-tierlist .hero, .member-sesi .hero { min-height: 0; }
   .member-tierlist .hero-art { display: none; }
-  .tier-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
-  .tier-tabs [data-tier="all"] { grid-column: span 2; }
+  .tier-tabs, .tier-tabs.has-pending { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .tier-tabs:not(.has-pending) [data-tier="all"] { grid-column: span 2; }
   .ranking tr:not(.tier-group) > :first-child:not([colspan]) { width: 30px; text-align: center; }
   .ranking tr > :nth-child(3) { width: 54px; text-align: center; }
   .signup-form { grid-template-columns: minmax(0, 1fr); }

@@ -82,7 +82,7 @@ test('tanggal berganti tepat tengah malam WIB dan Selasa yang sudah ditutup dile
 test('laga bisa dimulai sebelum atau sesudah tanggal sesi yang masih terbuka', () => {
   for (const startTime of [monday, wednesday]) {
     const { club, session, match } = queuedMatch();
-    applyHost(club, { action: 'startMatch', sessionId: session.id, matchId: match.id }, startTime, 'host');
+    applyHost(club, { action: 'startMatch', sessionId: session.id, matchId: match.id, revision: match.revision }, startTime, 'host');
     assert.equal(match.status, 'active');
     assert.equal(match.startedAt, startTime.toISOString());
   }
@@ -90,7 +90,7 @@ test('laga bisa dimulai sebelum atau sesudah tanggal sesi yang masih terbuka', (
 
 test('laga yang pemainnya belum siap atau sesinya sudah tutup tidak bisa dimulai', () => {
   const { club, session, match } = queuedMatch();
-  const action = { action: 'startMatch', sessionId: session.id, matchId: match.id };
+  const action = { action: 'startMatch', sessionId: session.id, matchId: match.id, revision: match.revision };
   session.attendance.Ayu.status = 'rest';
   assert.throws(() => applyHost(club, action, monday, 'host'), isConflict);
   assert.equal(match.status, 'queued');
@@ -105,7 +105,7 @@ test('laga yang pemainnya belum siap atau sesinya sudah tutup tidak bisa dimulai
 
 test('host bisa membatalkan laga yang masih antre, sedangkan laga berskor resmi terkunci', () => {
   const { club, session, match } = queuedMatch();
-  const action = { action: 'cancelMatch', sessionId: session.id, matchId: match.id };
+  const action = { action: 'cancelMatch', sessionId: session.id, matchId: match.id, revision: match.revision, expectedStatus: 'queued' };
   applyHost(club, action, monday, 'host');
   assert.equal(match.status, 'cancelled');
 

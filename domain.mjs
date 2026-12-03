@@ -59,6 +59,7 @@ const legacyStartingRatings = new Map(legacyTiers.map(([tier, minimum], index) =
   return [tier, tier === 'F' ? 1000 : Math.floor((minimum + ceiling) / 2)];
 }));
 const tierOf = rating => legacyTiers[7 - Math.min(7, Math.floor(rating / 500))][0];
+const visibleTier = player => player.calibrationTarget === 3 && player.games < 3 ? '?' : tierOf(player.rating);
 function currentRating(legacyRating) {
   if (legacyRating < 1000) return 250 * Math.exp((legacyRating - 1000) / 15);
   if (legacyRating < 1015) return 250 + (legacyRating - 1000) * 250 / 15;
@@ -88,53 +89,107 @@ export function mvpWinners(entries) {
 
 export function standings(club, awardMonths = []) {
   const strength = new Map(club.players.map(player => [player.id, {
-    rating: currentRating(legacyStartingRatings.get(player.initialTier ?? 'F')), usesCalibration: !player.initialTier,
+    rating: currentRating(legacyStartingRatings.get(player.initialTier ?? 'F')),
+    calibrationTarget: player.initialTier ? null : (player.calibrationTarget ?? 5),
+    placements: [],
     games: 0, wins: 0, losses: 0, history: [], monthly: new Map(),
   }]));
   const matches = allMatches(club).filter(match => match.score).sort((left, right) => left.finishOrder - right.finishOrder);
   // A rolled-back server replays ALL prior results with the old rules. Keep its
   // scale separately so each unversioned result uses the delta it actually earned.
-  const legacyStrength = new Map(club.players.map(p => [p.id, {rating: legacyStartingRatings.get(p.initialTier ?? 'F')}]));
+  const legacyStrength = new Map(club.players.map(p => [p.id, {
+    rating: legacyStartingRatings.get(p.initialTier ?? 'F'), usesCalibration: !p.initialTier,
+  }]));
+  const adjustments = club.players.flatMap(player => (player.tierAdjustments ?? []).map(entry => ({ ...entry, playerId: player.id })))
+    .sort((left, right) => left.after - right.after);
+  const v2Strength = new Map([...strength].map(([id, player]) => [id, { rating: player.rating }]));
+  let adjustmentIndex = 0;
   let seenV2 = false;
+  let newBaseline = false;
+  // Score entry order can differ from the order in which matches finished.
+  function applyAdjustments(before) {
+    while (adjustments[adjustmentIndex]?.after < before) {
+      const entry = adjustments[adjustmentIndex++];
+      const player = strength.get(entry.playerId);
+      const from = visibleTier(player);
+      player.rating = (7 - legacyTiers.findIndex(([tier]) => tier === entry.tier)) * 500 + 250;
+      player.calibrationTarget = null;
+      if (from !== entry.tier) player.history.push({ date: entry.at, from, to: entry.tier });
+      newBaseline = true;
+    }
+  }
 
   for (const match of matches) {
-    const legacy = match.ratingVersion !== 2;
-    if (!legacy) seenV2 = true;
+    applyAdjustments(match.finishOrder);
+    const v2 = match.ratingVersion === 2;
+    const v3 = match.ratingVersion === 3;
+    seenV2 ||= v2;
+    newBaseline ||= v3;
     const winner = Number(match.score[1] > match.score[0]);
     const winnerTeam = match.teams[winner];
     const loserTeam = match.teams[1 - winner];
-    const difference = teamAverage(winnerTeam, strength) - teamAverage(loserTeam, strength);
+    const averages = match.teams.map(team => teamAverage(team, strength));
+    const difference = averages[winner] - averages[1 - winner];
     const margin = Math.abs(match.score[0] - match.score[1]);
     const change = resultPoints(difference, margin, false);
+    // The previous release treated v3 results as legacy on rollback. Replay that
+    // same view so any v2 result recorded during rollback keeps its original delta.
+    const v2Change = resultPoints(teamAverage(winnerTeam, v2Strength) - teamAverage(loserTeam, v2Strength), margin, false);
     const oldChange = resultPoints(teamAverage(winnerTeam, legacyStrength) - teamAverage(loserTeam, legacyStrength), margin, true);
     const month = awardMonths.length && match.finishedAt ? day(new Date(match.finishedAt)).slice(0, 7) : null;
     const trackAward = awardMonths.includes(month);
 
+    const priorRatings = match.teams.map(team => team.map(playerId => strength.get(playerId).rating));
     match.teams.forEach((team, index) => {
       for (const playerId of team) {
         const player = strength.get(playerId);
         const won = index === winner;
-        const calibrating = player.usesCalibration && player.games < 5;
-        const before = tierOf(player.rating);
+        const calibrating = player.calibrationTarget !== null && player.games < player.calibrationTarget;
+        const before = visibleTier(player);
         const startingRating = player.rating;
         const adjustment = points => won ? points * (calibrating ? 3 : 1) : -(calibrating ? Math.ceil(points / 2) : points);
         const shadow = legacyStrength.get(playerId);
         const oldStart = shadow.rating;
-        shadow.rating += adjustment(oldChange);
+        // Rollback servers ignore placement targets and host overrides: their bonus lasts five games.
+        const legacyCalibrating = shadow.usesCalibration && player.games < 5;
+        shadow.rating += won ? oldChange * (legacyCalibrating ? 3 : 1)
+          : -(legacyCalibrating ? Math.ceil(oldChange / 2) : oldChange);
         const mappedEnd = currentRating(shadow.rating);
-        player.rating = !seenV2 ? mappedEnd : Math.max(0, startingRating + (legacy ? mappedEnd - currentRating(oldStart) : adjustment(change)));
+        const oldDelta = mappedEnd - currentRating(oldStart);
+        const prior = v2Strength.get(playerId);
+        const priorStart = prior.rating;
+        const priorDelta = v2 ? (won ? v2Change * (legacyCalibrating ? 3 : 1)
+          : -(legacyCalibrating ? Math.ceil(v2Change / 2) : v2Change)) : oldDelta;
+        prior.rating = seenV2 ? Math.max(0, priorStart + priorDelta) : mappedEnd;
+        player.rating = !newBaseline ? prior.rating : Math.max(0, startingRating +
+          (v3 ? adjustment(change) : v2 ? prior.rating - priorStart : oldDelta));
         if (trackAward) {
           const gain = player.rating - startingRating;
           player.monthly.set(month, (player.monthly.get(month) ?? 0) + gain);
         }
         player.games++;
+        if (calibrating && player.calibrationTarget === 3) {
+          const opponent = averages[1 - index];
+          const partner = priorRatings[index][1 - team.indexOf(playerId)];
+          const partnerOffset = Math.max(-250, Math.min(250, (opponent - partner) / 2));
+          const scoreOffset = 125 + 375 * (margin / Math.max(...match.score));
+          player.placements.push(opponent + partnerOffset + (won ? scoreOffset : -scoreOffset));
+          if (player.games === 3) {
+            // Placement sets the starting tier after MVP gain for this match has been recorded.
+            const estimate = player.placements.reduce((sum, rating) => sum + rating, 0) / 3;
+            player.rating = Math.max(0, Math.min(2499, Math.round(estimate)));
+          }
+        }
         if (won) player.wins++;
         else player.losses++;
-        const after = tierOf(player.rating);
+        const after = visibleTier(player);
         if (before !== after) player.history.push({ date: match.finishedAt, from: before, to: after });
       }
     });
+    // Placement establishes a new-scale baseline even when all results are unversioned.
+    newBaseline ||= match.teams.flat().some(playerId => strength.get(playerId).placements.length === 3);
   }
+  applyAdjustments(Infinity);
   return strength;
 }
 
@@ -148,6 +203,12 @@ const canStart = (club, session, match) => {
   const active = activeIds(session);
   return match.teams.flat().every(playerId => !active.has(playerId) && playerReady(club, session, playerId));
 };
+const replacementIds = (match, key) => (match[key] ?? []).filter(id => match.teams.some(team => team.includes(id)));
+const pendingReplacement = match => replacementIds(match, 'confirmedReplacements').length > 0;
+function requireStartOverride(match, data) {
+  requireRule(!pendingReplacement(match) || (data.revision === match.revision && data.startWithReplacement === true),
+    'Ada permintaan pengganti. Muat ulang lalu konfirmasi jika tetap ingin mulai.', 409);
+}
 function startMatch(match, now) {
   match.status = 'active';
   match.startedAt = now.toISOString();
@@ -164,12 +225,13 @@ export function suggest(club, session, locked) {
   return suggestOptions(club, session, locked)[0];
 }
 
-export function suggestOptions(club, session, locked, pick = randomInt) {
+export function suggestOptions(club, session, locked, pick = randomInt, allowBusy = false) {
   requireRule(Array.isArray(locked) && locked.length === 4, 'Pilih empat slot pemain.');
   const busy = activeIds(session);
   const queued = queuedIds(session);
   const pins = locked.filter(Boolean);
-  const available = club.players.filter(player => !player.archived && session.attendance[player.id]?.status === 'ready' && !busy.has(player.id) && !queued.has(player.id));
+  const available = club.players.filter(player => !player.archived && session.attendance[player.id]?.status === 'ready' &&
+    !queued.has(player.id) && (allowBusy || !busy.has(player.id)));
   requireRule(new Set(pins).size === pins.length && pins.every(playerId => available.some(player => player.id === playerId)), 'Pemain yang dipilih sedang tidak tersedia.');
   requireRule(available.length >= 4, 'Butuh empat pemain siap main yang belum terjadwal.');
   const strength = standings(club);
@@ -178,20 +240,24 @@ export function suggestOptions(club, session, locked, pick = randomInt) {
   const add = (map, key, weight) => map.set(key, (map.get(key) || 0) + weight);
   const pair = (a,b) => a < b ? a + ':' + b : b + ':' + a;
   for (const m of played) for (const id of m.teams.flat()) add(games, id, 1);
-  played.slice(-8).forEach(({teams:[a,b]}, i) => {
+  const recent = [...played, ...session.matches.filter(match => match.status === 'active')].slice(-8);
+  recent.forEach(({teams:[a,b]}, i) => {
     for (const t of [a,b]) add(partners, pair(...t), i+1);
     for (const x of a) for (const y of b) add(opponents, pair(x,y), i+1);
   });
   const since = id => Date.parse(session.attendance[id].since);
   const first = Math.min(...available.map(p => since(p.id)));
   const group = id => Math.floor((since(id)-first)/120000);
-  const priority = (a,b) => group(a)-group(b) || (games.get(a)||0)-(games.get(b)||0);
+  const priority = (a,b) => Number(busy.has(a)) - Number(busy.has(b)) ||
+    (games.get(a) ?? 0) - (games.get(b) ?? 0) || group(a) - group(b);
   const pool = available.map(p=>p.id).filter(id=>!pins.includes(id)).sort((a,b)=>priority(a,b) || a.localeCompare(b));
   const needed = 4-pins.length;
   if (!needed) return [[locked.slice(0,2),locked.slice(2)]];
   const cutoff = pool[needed-1];
   const fixed = [...pins,...pool.filter(id=>priority(id,cutoff)<0)];
-  const tied = shuffle(pool.filter(id => priority(id, cutoff) === 0), pick).slice(0, 16);
+  const tiedPool = pool.filter(id => priority(id, cutoff) === 0);
+  // ponytail: search the whole pool for one remaining slot; sample when multiple slots would grow combinatorially.
+  const tied = fixed.length === 3 ? tiedPool : shuffle(tiedPool, pick).slice(0, 16);
   const candidates = [];
   function evaluate(ids) {
     for (let mate=1; mate<4; mate++) {
@@ -242,20 +308,28 @@ function validateName(input, required) {
 export function applyHost(club, data, now, host) {
   const { action } = data;
   if (action === 'addPlayer' || action === 'editPlayer') {
-    const name = validateName(data.name, true);
-    const nickname = validateName(data.nickname ?? '', false);
+    const player = action === 'editPlayer' ? club.players.find(item => item.id === data.playerId) : null;
+    requireRule(action !== 'editPlayer' || player, 'Pemain tidak ditemukan.', 404);
+    const name = validateName(data.name === undefined ? player?.name : data.name, true);
+    const nickname = validateName(data.nickname === undefined ? player?.nickname ?? '' : data.nickname, false);
     const initialTier = data.initialTier ?? null;
     const gender = data.gender ?? null;
     requireRule(gender === null || ['pria', 'wanita'].includes(gender), 'Pilihan gender tidak valid.');
     requireRule(initialTier === null || legacyStartingRatings.has(initialTier), 'Pilihan tier awal tidak valid.');
     const display = label({ name, nickname }).toLocaleLowerCase('id');
-    requireRule(!club.players.some(player => player.id !== data.playerId && label(player).toLocaleLowerCase('id') === display), 'Nama tampilan ini sudah ada.', 409);
+    requireRule(!club.players.some(item => item !== player && label(item).toLocaleLowerCase('id') === display), 'Nama tampilan ini sudah ada.', 409);
     if (action === 'addPlayer') {
       requireRule(club.players.length < 1000, 'Roster penuh.');
-      club.players.push({ id: id(), name, nickname, initialTier, gender, archived: false });
+      club.players.push({ id: id(), name, nickname, initialTier, gender, archived: false, calibrationTarget: 3 });
     } else {
-      const player = club.players.find(item => item.id === data.playerId);
-      requireRule(player, 'Pemain tidak ditemukan.', 404);
+      if (data.tier !== undefined) {
+        requireRule(legacyStartingRatings.has(data.tier) && data.initialTier === undefined, 'Pilih tier yang valid.');
+        const reason = typeof data.tierReason === 'string' ? data.tierReason.trim() : '';
+        requireRule(reason.length > 0 && reason.length <= 200, 'Isi alasan penyesuaian tier (maksimal 200 karakter).');
+        const history = player.tierAdjustments ??= [];
+        requireRule(history.length === data.tierRevision, 'Tier sudah diubah host lain. Muat ulang lalu coba lagi.', 409);
+        history.push({ tier: data.tier, reason, host, at: now.toISOString(), after: club.sequence });
+      }
       if (data.initialTier !== undefined && initialTier !== (player.initialTier ?? null)) {
         const hasOfficialScore = allMatches(club).some(match => match.score && match.teams.flat().includes(player.id));
         requireRule(!hasOfficialScore, 'Tier awal terkunci setelah skor resmi pertama.', 409);
@@ -342,7 +416,13 @@ export function applyHost(club, data, now, host) {
   }
   if (action === 'rescheduleSession') {
     requireRule(!session.matches.some(match => match.startedAt), 'Tanggal terkunci setelah pertandingan pertama dimulai.', 409);
-    session.date = validateSessionDate(club, data.date, now, session.id);
+    const date = validateSessionDate(club, data.date, now, session.id);
+    if (date !== session.date) for (const match of session.matches.filter(item => item.status === 'queued')) {
+      delete match.replacementRequests;
+      delete match.confirmedReplacements;
+      match.revision++;
+    }
+    session.date = date;
     return;
   }
   if (action === 'closeSession') {
@@ -383,13 +463,15 @@ export function applyHost(club, data, now, host) {
     const { teams } = data;
     requireRule(Array.isArray(teams) && teams.length === 2 && teams.every(team => Array.isArray(team) && team.length === 2), 'Isi dua pemain untuk setiap tim.');
     const players = teams.flat();
-    const active = activeIds(session);
     const current = new Set(match?.teams.flat());
     const reserved = new Set(session.matches.filter(item => item !== match && item.status === 'queued').flatMap(item => item.teams.flat()));
-    requireRule(new Set(players).size === 4 && players.every(playerId => !active.has(playerId) && !reserved.has(playerId) &&
+    requireRule(new Set(players).size === 4 && players.every(playerId => !reserved.has(playerId) &&
       (current.has(playerId) || playerReady(club, session, playerId))), 'Pemain pengganti harus siap dan belum terjadwal.', 409);
     if (match) {
       match.teams = teams;
+      for (const key of ['replacementRequests', 'confirmedReplacements']) {
+        if (match[key]) match[key] = match[key].filter(playerId => players.includes(playerId));
+      }
       match.revision++;
     } else {
       requireRule(courtQueue(session, court).length < 2, 'Antrean lapangan penuh (maksimal 2 laga).', 409);
@@ -400,11 +482,37 @@ export function applyHost(club, data, now, host) {
 
   const match = session.matches.find(item => item.id === data.matchId);
   requireRule(match, 'Pertandingan tidak ditemukan.', 404);
+  if (action === 'moveQueuedMatch' || action === 'dismissReplacement' || action === 'confirmReplacement') {
+    requireRule(match.status === 'queued' && match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
+    if (action === 'confirmReplacement') {
+      requireRule(replacementIds(match, 'replacementRequests').includes(data.playerId) && !match.confirmedReplacements?.includes(data.playerId),
+        'Permintaan sudah berubah. Muat ulang lalu coba lagi.', 409);
+      (match.confirmedReplacements ??= []).push(data.playerId);
+    } else if (action === 'dismissReplacement') {
+      requireRule(match.replacementRequests?.includes(data.playerId), 'Permintaan sudah berubah. Muat ulang lalu coba lagi.', 409);
+      match.replacementRequests = match.replacementRequests.filter(playerId => playerId !== data.playerId);
+      if (match.confirmedReplacements) match.confirmedReplacements = match.confirmedReplacements.filter(playerId => playerId !== data.playerId);
+    } else {
+      const court = data.court;
+      requireRule(activeCourts(session).includes(court) && court !== match.court, 'Pilih lapangan aktif lain.');
+      requireRule(!session.matches.some(item => item.court === court && ['active', 'queued'].includes(item.status)), 'Lapangan tujuan sudah dipakai atau memiliki antrean.', 409);
+      requireRule(data.start === undefined || typeof data.start === 'boolean', 'Pilihan mulai laga tidak valid.');
+      requireRule(!data.start || canStart(club, session, match), 'Ada pemain yang sedang main atau belum siap.', 409);
+      if (data.start) requireStartOverride(match, data);
+      match.court = court;
+      if (data.start) startMatch(match, now);
+    }
+    match.revision++;
+    return;
+  }
   if (action === 'startMatch') {
     requireRule(match.status === 'queued', 'Pertandingan sudah berjalan atau selesai.', 409);
+    requireRule(match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
     requireRule(!session.matches.some(item => item.court === match.court && item.status === 'active'), 'Lapangan masih dipakai.', 409);
-    requireRule(courtQueue(session, match.court)[0] === match, 'Mulai antrean pertama atau batalkan dulu.', 409);
+    const first = courtQueue(session, match.court)[0];
+    requireRule(first === match || (data.skipBlocked === true && (pendingReplacement(first) || !canStart(club, session, first))), 'Antrean pertama harus mulai dulu jika semua pemain siap.', 409);
     requireRule(canStart(club, session, match), 'Ada pemain yang sedang main atau belum siap.', 409);
+    requireStartOverride(match, data);
     startMatch(match, now);
     return;
   }
@@ -413,15 +521,22 @@ export function applyHost(club, data, now, host) {
     match.status = 'finished';
     match.finishedAt = now.toISOString();
     match.finishOrder = ++club.sequence;
-    match.ratingVersion = 2;
+    match.ratingVersion = 3;
     for (const playerId of match.teams.flat()) {
       if (playerReady(club, session, playerId)) session.attendance[playerId].since = match.finishedAt;
     }
-    const next = courtQueue(session, match.court)[0];
-    if (next && canStart(club, session, next)) startMatch(next, now);
+    const released = new Set(match.teams.flat());
+    for (const court of activeCourts(session)) {
+      if (session.matches.some(item => item.court === court && item.status === 'active')) continue;
+      const next = courtQueue(session, court)[0];
+      if (next && (court === match.court || next.teams.flat().some(id => released.has(id))) &&
+          !pendingReplacement(next) && canStart(club, session, next)) startMatch(next, now);
+    }
     return;
   }
   if (action === 'cancelMatch') {
+    requireRule(match.revision === data.revision && match.status === data.expectedStatus,
+      'Pertandingan sudah berubah. Muat ulang lalu coba lagi.', 409);
     requireRule(['queued', 'active', 'finished', 'unscored'].includes(match.status) && !match.score, 'Pertandingan dengan skor resmi tidak bisa dibatalkan.', 409);
     match.status = 'cancelled';
     return;
@@ -437,6 +552,14 @@ export function addSignup(club, data, now) {
   if (!listed.includes(data.playerId)) listed.push(data.playerId);
 }
 
+export function requestReplacement(club, { sessionId, date, matchId, playerId }) {
+  const session = club.sessions.find(item => item.id === sessionId && item.date === date && !item.closed);
+  const match = session?.matches.find(item => item.id === matchId && item.status === 'queued');
+  requireRule(match && match.teams.flat().includes(playerId), 'Nama ini sudah tidak ada di antrean.', 409);
+  const requests = match.replacementRequests ??= [];
+  if (!requests.includes(playerId)) requests.push(playerId);
+}
+
 export function clubView(club, now, host = false) {
   const currentMonth = day(now).slice(0, 7);
   const previousMonth = moveDay(currentMonth + '-01', -1).slice(0, 7);
@@ -446,15 +569,21 @@ export function clubView(club, now, host = false) {
     const stats = strength.get(player.id);
     return {
       id: player.id, name: player.name, nickname: player.nickname, display: label(player), archived: player.archived,
-      tier: tierOf(stats.rating), calibration: stats.usesCalibration ? Math.min(5, stats.games) : null, games: stats.games,
+      tier: visibleTier(stats),
+      calibration: stats.calibrationTarget === null ? null : Math.min(stats.calibrationTarget, stats.games),
+      calibrationTarget: stats.calibrationTarget, games: stats.games,
       wins: stats.wins, losses: stats.losses, history: stats.history,
-      ...(host ? { initialTier: player.initialTier ?? null, gender: player.gender ?? null } : {}),
+      ...(host ? { initialTier: player.initialTier ?? null, gender: player.gender ?? null, tierAdjustments: player.tierAdjustments ?? [] } : {}),
     };
   });
   const active = roster.filter(player => !player.archived);
   const rankByTier = {};
-  const ranked = active.slice().sort((left, right) => strength.get(right.id).rating - strength.get(left.id).rating || byName(left, right))
-    .map(player => ({ ...player, rank: rankByTier[player.tier] = (rankByTier[player.tier] ?? 0) + 1 }));
+  const ranked = active.slice().sort((left, right) => {
+    if (left.tier === '?' && right.tier === '?') return byName(left, right);
+    if (left.tier === '?' || right.tier === '?') return left.tier === '?' ? 1 : -1;
+    return strength.get(right.id).rating - strength.get(left.id).rating || byName(left, right);
+  })
+    .map(player => ({ ...player, rank: player.tier === '?' ? null : rankByTier[player.tier] = (rankByTier[player.tier] ?? 0) + 1 }));
   const signup = courtPlan(club, signupTuesday(club, now));
   const sessionPlan = host ? courtPlan(club, nextTuesday(club, now)) : undefined;
   return {
@@ -478,7 +607,9 @@ export function clubView(club, now, host = false) {
           return { id: player.id, display: player.display, tier: player.tier };
         })),
         score: match.score,
-        ...(host ? { scoreDeleted: Boolean(match.scoreDeleted), revision: match.revision, audit: match.audit } : {}),
+        ...(host ? { scoreDeleted: Boolean(match.scoreDeleted), revision: match.revision, audit: match.audit,
+          replacementRequests: match.status === 'queued' ? replacementIds(match, 'replacementRequests') : [],
+          confirmedReplacements: match.status === 'queued' ? replacementIds(match, 'confirmedReplacements') : [] } : {}),
       })),
     })),
   };

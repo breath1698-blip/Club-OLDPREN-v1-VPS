@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, timingSafeEqual, scryptSync, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  newClub, RuleError, requireRule, applyHost, addSignup, suggestOptions, clubView,
+  newClub, RuleError, requireRule, applyHost, addSignup, requestReplacement, suggestOptions, clubView,
 } from './domain.mjs';
 
 const publicFolder = fileURLToPath(new URL('./public/', import.meta.url));
@@ -213,7 +213,7 @@ export function createApp({ database, groupKey, publicUrl, accounts, allowLocalB
     const club = load();
     const session = club.sessions.find(item => item.id === req.body.sessionId && !item.closed);
     requireRule(session, 'Sesi belum dibuka.', 404);
-    const alternatives = suggestOptions(club, session, req.body.locked);
+    const alternatives = suggestOptions(club, session, req.body.locked, undefined, req.body.allowBusy === true);
     res.json({ teams: alternatives[0], alternatives });
   });
   function checkGroup(req, res, next) {
@@ -227,6 +227,10 @@ export function createApp({ database, groupKey, publicUrl, accounts, allowLocalB
       addSignup(club, req.body, now);
       return clubView(club, now);
     }));
+  });
+  app.post('/api/club/:key/replacement', checkGroup, (req, res) => {
+    change(club => requestReplacement(club, req.body ?? {}));
+    res.json({ ok: true });
   });
   const shell = (req, res) => res.sendFile(publicFolder + 'index.html');
   app.get('/', (req, res) => {
