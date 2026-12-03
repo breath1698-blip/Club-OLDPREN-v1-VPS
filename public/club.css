@@ -91,6 +91,7 @@ nav a:not([aria-current]):hover { background: var(--background); }
 .mvp-winners { list-style: none; margin: 0; padding: 0; }
 .mvp-winners li { border-top: 1px solid var(--line); padding: 10px 0; font-size: 1.08rem; font-weight: 750; overflow-wrap: anywhere; }
 .tier-tabs { display: grid; grid-template-columns: minmax(62px, 1.4fr) repeat(8, minmax(0, 1fr)); gap: 5px; margin-bottom: 12px; }
+.tier-tabs.has-pending { grid-template-columns: minmax(62px, 1.4fr) repeat(9, minmax(0, 1fr)); }
 .tier-tabs button {
   min-height: 44px;
   padding-inline: 0;
@@ -161,6 +162,15 @@ select { max-width: 100%; }
 .host-list select { min-height: 36px; padding: 4px 6px; }
 .host-list .attendance-ready { background: #bbf7d0; border-color: #15803d; color: #14532d; }
 .host-list .actions { flex: 0 0 auto; }
+.host-list li[hidden] { display: none; }
+.attendance-check { display: flex; align-items: center; gap: 7px; min-height: 38px; }
+.attendance-filters { margin: 8px 0 12px; }
+.attendance-filters [aria-pressed="true"] { background: var(--lime); border-color: var(--lime); }
+.attendance-check input { width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--navy); }
+.attendance-person { display: flex; align-items: center; gap: 8px; }
+.attendance-person > div { min-width: 0; }
+.attendance-bulk { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.attendance-bulk label { margin-bottom: 4px; }
 .roster-page { max-width: 760px; margin-inline: auto; }
 .roster-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .roster-heading h1 { font-size: clamp(1.42rem, 4.8vw, 2.1rem); line-height: 1.15; letter-spacing: -.045em; }
@@ -168,6 +178,10 @@ select { max-width: 100%; }
 .roster-list { list-style: none; margin: 0; padding: 0; }
 .roster-list li { display: grid; grid-template-columns: minmax(0, 1fr) 32px auto; align-items: center; gap: 9px; padding-block: 10px; border-top: 1px solid var(--line); }
 .roster-list strong { display: block; font-size: .9rem; line-height: 1.38; overflow-wrap: anywhere; }
+.roster-list .roster-name { display: flex; align-items: flex-start; gap: 4px; }
+.gender-icon { flex: 0 0 16px; height: 16px; margin-top: 1px; }
+.gender-pria { color: #1764b0; }
+.gender-wanita { color: #be356d; }
 .roster-list small { display: block; margin-top: 2px; }
 .roster-edit { min-width: 48px; min-height: 40px; }
 .roster-archive { width: 100%; min-height: 42px; margin-top: 8px; color: var(--muted); font-size: .84rem; font-weight: 700; }
@@ -182,10 +196,6 @@ select { max-width: 100%; }
 .member-court .team { border: 0; background: #f1f4f2; }
 .member-court .match .section-head { margin-bottom: 8px; }
 .versus { font-style: italic; font-weight: 850; font-size: .8rem; color: var(--navy); }
-.matchup { background: var(--navy); color: white; }
-.matchup h2 { margin-bottom: 10px; }
-.matchup .team { background: transparent; border-color: #79909f; }
-.matchup .team > span, .matchup .versus { color: var(--lime); }
 .result { font-size: 1.4rem; font-weight: 850; font-variant-numeric: tabular-nums; }
 .score-fields, .form-grid, .stat-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .score-fields input { text-align: center; font: 800 2rem/1.2 Inter, sans-serif; min-height: 76px; }
@@ -206,7 +216,6 @@ legend { padding-inline: 4px; font-weight: 800; }
 .compose-teams fieldset { gap: 8px; padding: 9px 10px 11px; background: #f8faf9; }
 .compose-teams legend { color: var(--navy); font-size: .92rem; }
 .compose-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.qr { display: block; margin: 12px auto; width: min(100%, 288px); height: auto; }
 .stat-row { grid-template-columns: repeat(4, minmax(0, 1fr)); text-align: center; background: var(--background); padding: 10px; border-radius: 6px; }
 .stat-row dd { font-size: 1.25rem; }
 .profile-tier { font-size: .86rem; color: var(--muted); }
@@ -255,8 +264,8 @@ legend { padding-inline: 4px; font-weight: 800; }
   .rank-details small { flex-basis: 100%; font-size: .72rem; }
   .member-tierlist .hero, .member-sesi .hero { min-height: 0; }
   .member-tierlist .hero-art { display: none; }
-  .tier-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
-  .tier-tabs [data-tier="all"] { grid-column: span 2; }
+  .tier-tabs, .tier-tabs.has-pending { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .tier-tabs:not(.has-pending) [data-tier="all"] { grid-column: span 2; }
   .ranking tr:not(.tier-group) > :first-child:not([colspan]) { width: 30px; text-align: center; }
   .ranking tr > :nth-child(3) { width: 54px; text-align: center; }
   .signup-form { grid-template-columns: minmax(0, 1fr); }
