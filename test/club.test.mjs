@@ -557,8 +557,9 @@ test('host bisa melewati antrean yang tertahan dan memproses permintaan penggant
   const hostView = (await f.request('/api/host', undefined, s.cookie)).value;
   const queued = hostView.sessions[0].matches.find(match => match.id === blocked);
   assert.deepEqual(queued.replacementRequests, [s.players[0]]);
-  assert.equal(queued.revision, 1, 'retrying the same request must not bump the revision twice');
-  assert.doesNotMatch(JSON.stringify((await f.members()).value), /"replacementRequests"/);
+  assert.equal(queued.revision, 0, 'public requests do not invalidate host controls');
+  assert.deepEqual(queued.confirmedReplacements, []);
+  assert.doesNotMatch(JSON.stringify((await f.members()).value), /"(?:replacementRequests|confirmedReplacements)"/);
   await s.write({ ...start, skipBlocked: true });
   const teams = [[s.players[11], s.players[4]], s.players.slice(5, 7)];
   const view = await s.write({ ...request, action: 'editQueuedMatch', revision: queued.revision, teams });
@@ -567,14 +568,29 @@ test('host bisa melewati antrean yang tertahan dan memproses permintaan penggant
   assert.equal((await f.members()).value.sessions[0].matches.find(match => match.id === blocked).status, 'active');
 });
 
-test('permintaan pengganti menghentikan mulai otomatis dan membatalkan kontrol host lama', async t => {
+test('permintaan pengganti belum dikonfirmasi tidak menahan laga', async t => {
+  const f = await fixture(t), s = await sessionWithPlayers(f, 8);
+  const active = await s.create();
+  await s.start(active);
+  const matchId = await s.create(1, [s.players.slice(4, 6), s.players.slice(6, 8)]);
+  await f.request('/api/club/' + groupKey + '/replacement', { sessionId: s.sessionId, matchId, playerId: s.players[4] });
+  await s.finish(active);
+  assert.equal((await f.members()).value.sessions[0].matches.find(match => match.id === matchId).status, 'active');
+});
+
+test('konfirmasi host menghentikan mulai otomatis dan membatalkan kontrol host lama', async t => {
   const f = await fixture(t), s = await sessionWithPlayers(f, 8);
   const active = await s.create();
   await s.start(active);
   const matchId = await s.create(1, [s.players.slice(4, 6), s.players.slice(6, 8)]);
   const start = { action: 'startMatch', sessionId: s.sessionId, matchId };
   const move = { ...start, action: 'moveQueuedMatch', court: 2, start: true };
-  assert.equal((await f.request('/api/club/' + groupKey + '/replacement', { ...start, playerId: s.players[4] })).status, 200);
+  const request = { ...start, playerId: s.players[4] };
+  const confirm = { ...request, action: 'confirmReplacement', revision: 0 };
+  assert.equal((await f.request('/api/club/' + groupKey + '/replacement', request)).status, 200);
+  assert.equal((await f.request('/api/host', confirm)).status, 401);
+  await s.write(confirm);
+  assert.equal((await s.act(confirm)).status, 409);
   assert.equal((await s.act({ ...move, revision: 0 })).status, 409);
   assert.equal((await s.act({ ...move, revision: 1 })).status, 409);
   assert.equal((await s.act({ ...move, revision: 1, startWithReplacement: true, court: 1 })).status, 400);

@@ -189,7 +189,7 @@ const canStart = (club, session, match) => {
   const active = activeIds(session);
   return match.teams.flat().every(playerId => !active.has(playerId) && playerReady(club, session, playerId));
 };
-const pendingReplacement = match => Boolean(match.replacementRequests?.length);
+const pendingReplacement = match => Boolean(match.confirmedReplacements?.length);
 function requireStartOverride(match, data) {
   requireRule(!pendingReplacement(match) || (data.revision === match.revision && data.startWithReplacement === true),
     'Ada permintaan pengganti. Muat ulang lalu konfirmasi jika tetap ingin mulai.', 409);
@@ -446,7 +446,9 @@ export function applyHost(club, data, now, host) {
       (current.has(playerId) || playerReady(club, session, playerId))), 'Pemain pengganti harus siap dan belum terjadwal.', 409);
     if (match) {
       match.teams = teams;
-      if (match.replacementRequests) match.replacementRequests = match.replacementRequests.filter(playerId => players.includes(playerId));
+      for (const key of ['replacementRequests', 'confirmedReplacements']) {
+        if (match[key]) match[key] = match[key].filter(playerId => players.includes(playerId));
+      }
       match.revision++;
     } else {
       requireRule(courtQueue(session, court).length < 2, 'Antrean lapangan penuh (maksimal 2 laga).', 409);
@@ -457,11 +459,16 @@ export function applyHost(club, data, now, host) {
 
   const match = session.matches.find(item => item.id === data.matchId);
   requireRule(match, 'Pertandingan tidak ditemukan.', 404);
-  if (action === 'moveQueuedMatch' || action === 'dismissReplacement') {
+  if (action === 'moveQueuedMatch' || action === 'dismissReplacement' || action === 'confirmReplacement') {
     requireRule(match.status === 'queued' && match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
-    if (action === 'dismissReplacement') {
+    if (action === 'confirmReplacement') {
+      requireRule(match.replacementRequests?.includes(data.playerId) && !match.confirmedReplacements?.includes(data.playerId),
+        'Permintaan sudah berubah. Muat ulang lalu coba lagi.', 409);
+      (match.confirmedReplacements ??= []).push(data.playerId);
+    } else if (action === 'dismissReplacement') {
       requireRule(match.replacementRequests?.includes(data.playerId), 'Permintaan sudah berubah. Muat ulang lalu coba lagi.', 409);
       match.replacementRequests = match.replacementRequests.filter(playerId => playerId !== data.playerId);
+      if (match.confirmedReplacements) match.confirmedReplacements = match.confirmedReplacements.filter(playerId => playerId !== data.playerId);
     } else {
       const court = data.court;
       requireRule(activeCourts(session).includes(court) && court !== match.court, 'Pilih lapangan aktif lain.');
@@ -522,10 +529,7 @@ export function requestReplacement(club, { sessionId, matchId, playerId }) {
   const match = session?.matches.find(item => item.id === matchId && item.status === 'queued');
   requireRule(match && match.teams.flat().includes(playerId), 'Nama ini sudah tidak ada di antrean.', 409);
   const requests = match.replacementRequests ??= [];
-  if (!requests.includes(playerId)) {
-    requests.push(playerId);
-    match.revision++;
-  }
+  if (!requests.includes(playerId)) requests.push(playerId);
 }
 
 export function clubView(club, now, host = false) {
@@ -576,7 +580,8 @@ export function clubView(club, now, host = false) {
         })),
         score: match.score,
         ...(host ? { scoreDeleted: Boolean(match.scoreDeleted), revision: match.revision, audit: match.audit,
-          replacementRequests: match.status === 'queued' ? match.replacementRequests ?? [] : [] } : {}),
+          replacementRequests: match.status === 'queued' ? match.replacementRequests ?? [] : [],
+          confirmedReplacements: match.status === 'queued' ? match.confirmedReplacements ?? [] : [] } : {}),
       })),
     })),
   };
