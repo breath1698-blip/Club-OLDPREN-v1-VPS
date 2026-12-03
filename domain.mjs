@@ -102,8 +102,10 @@ export function standings(club, awardMonths = []) {
   }]));
   const adjustments = club.players.flatMap(player => (player.tierAdjustments ?? []).map(entry => ({ ...entry, playerId: player.id })))
     .sort((left, right) => left.after - right.after);
+  const v2Strength = new Map([...strength].map(([id, player]) => [id, { rating: player.rating }]));
   let adjustmentIndex = 0;
   let seenV2 = false;
+  let newBaseline = false;
   // Score entry order can differ from the order in which matches finished.
   function applyAdjustments(before) {
     while (adjustments[adjustmentIndex]?.after < before) {
@@ -113,14 +115,16 @@ export function standings(club, awardMonths = []) {
       player.rating = (7 - legacyTiers.findIndex(([tier]) => tier === entry.tier)) * 500 + 250;
       player.calibrationTarget = null;
       if (from !== entry.tier) player.history.push({ date: entry.at, from, to: entry.tier });
-      seenV2 = true;
+      newBaseline = true;
     }
   }
 
   for (const match of matches) {
     applyAdjustments(match.finishOrder);
-    const legacy = match.ratingVersion !== 2;
-    if (!legacy) seenV2 = true;
+    const v2 = match.ratingVersion === 2;
+    const v3 = match.ratingVersion === 3;
+    seenV2 ||= v2;
+    newBaseline ||= v3;
     const winner = Number(match.score[1] > match.score[0]);
     const winnerTeam = match.teams[winner];
     const loserTeam = match.teams[1 - winner];
@@ -128,6 +132,9 @@ export function standings(club, awardMonths = []) {
     const difference = averages[winner] - averages[1 - winner];
     const margin = Math.abs(match.score[0] - match.score[1]);
     const change = resultPoints(difference, margin, false);
+    // The previous release treated v3 results as legacy on rollback. Replay that
+    // same view so any v2 result recorded during rollback keeps its original delta.
+    const v2Change = resultPoints(teamAverage(winnerTeam, v2Strength) - teamAverage(loserTeam, v2Strength), margin, false);
     const oldChange = resultPoints(teamAverage(winnerTeam, legacyStrength) - teamAverage(loserTeam, legacyStrength), margin, true);
     const month = awardMonths.length && match.finishedAt ? day(new Date(match.finishedAt)).slice(0, 7) : null;
     const trackAward = awardMonths.includes(month);
@@ -148,7 +155,14 @@ export function standings(club, awardMonths = []) {
         shadow.rating += won ? oldChange * (legacyCalibrating ? 3 : 1)
           : -(legacyCalibrating ? Math.ceil(oldChange / 2) : oldChange);
         const mappedEnd = currentRating(shadow.rating);
-        player.rating = !seenV2 ? mappedEnd : Math.max(0, startingRating + (legacy ? mappedEnd - currentRating(oldStart) : adjustment(change)));
+        const oldDelta = mappedEnd - currentRating(oldStart);
+        const prior = v2Strength.get(playerId);
+        const priorStart = prior.rating;
+        const priorDelta = v2 ? (won ? v2Change * (legacyCalibrating ? 3 : 1)
+          : -(legacyCalibrating ? Math.ceil(v2Change / 2) : v2Change)) : oldDelta;
+        prior.rating = seenV2 ? Math.max(0, priorStart + priorDelta) : mappedEnd;
+        player.rating = !newBaseline ? prior.rating : Math.max(0, startingRating +
+          (v3 ? adjustment(change) : v2 ? prior.rating - priorStart : oldDelta));
         if (trackAward) {
           const gain = player.rating - startingRating;
           player.monthly.set(month, (player.monthly.get(month) ?? 0) + gain);
@@ -173,7 +187,7 @@ export function standings(club, awardMonths = []) {
       }
     });
     // Placement establishes a new-scale baseline even when all results are unversioned.
-    seenV2 ||= match.teams.flat().some(playerId => strength.get(playerId).placements.length === 3);
+    newBaseline ||= match.teams.flat().some(playerId => strength.get(playerId).placements.length === 3);
   }
   applyAdjustments(Infinity);
   return strength;
@@ -189,7 +203,8 @@ const canStart = (club, session, match) => {
   const active = activeIds(session);
   return match.teams.flat().every(playerId => !active.has(playerId) && playerReady(club, session, playerId));
 };
-const pendingReplacement = match => Boolean(match.confirmedReplacements?.length);
+const replacementIds = (match, key) => (match[key] ?? []).filter(id => match.teams.some(team => team.includes(id)));
+const pendingReplacement = match => replacementIds(match, 'confirmedReplacements').length > 0;
 function requireStartOverride(match, data) {
   requireRule(!pendingReplacement(match) || (data.revision === match.revision && data.startWithReplacement === true),
     'Ada permintaan pengganti. Muat ulang lalu konfirmasi jika tetap ingin mulai.', 409);
@@ -240,7 +255,9 @@ export function suggestOptions(club, session, locked, pick = randomInt, allowBus
   if (!needed) return [[locked.slice(0,2),locked.slice(2)]];
   const cutoff = pool[needed-1];
   const fixed = [...pins,...pool.filter(id=>priority(id,cutoff)<0)];
-  const tied = shuffle(pool.filter(id => priority(id, cutoff) === 0), pick).slice(0, 16);
+  const tiedPool = pool.filter(id => priority(id, cutoff) === 0);
+  // ponytail: search the whole pool for one remaining slot; sample when multiple slots would grow combinatorially.
+  const tied = fixed.length === 3 ? tiedPool : shuffle(tiedPool, pick).slice(0, 16);
   const candidates = [];
   function evaluate(ids) {
     for (let mate=1; mate<4; mate++) {
@@ -291,20 +308,20 @@ function validateName(input, required) {
 export function applyHost(club, data, now, host) {
   const { action } = data;
   if (action === 'addPlayer' || action === 'editPlayer') {
-    const name = validateName(data.name, true);
-    const nickname = validateName(data.nickname ?? '', false);
+    const player = action === 'editPlayer' ? club.players.find(item => item.id === data.playerId) : null;
+    requireRule(action !== 'editPlayer' || player, 'Pemain tidak ditemukan.', 404);
+    const name = validateName(data.name === undefined ? player?.name : data.name, true);
+    const nickname = validateName(data.nickname === undefined ? player?.nickname ?? '' : data.nickname, false);
     const initialTier = data.initialTier ?? null;
     const gender = data.gender ?? null;
     requireRule(gender === null || ['pria', 'wanita'].includes(gender), 'Pilihan gender tidak valid.');
     requireRule(initialTier === null || legacyStartingRatings.has(initialTier), 'Pilihan tier awal tidak valid.');
     const display = label({ name, nickname }).toLocaleLowerCase('id');
-    requireRule(!club.players.some(player => player.id !== data.playerId && label(player).toLocaleLowerCase('id') === display), 'Nama tampilan ini sudah ada.', 409);
+    requireRule(!club.players.some(item => item !== player && label(item).toLocaleLowerCase('id') === display), 'Nama tampilan ini sudah ada.', 409);
     if (action === 'addPlayer') {
       requireRule(club.players.length < 1000, 'Roster penuh.');
       club.players.push({ id: id(), name, nickname, initialTier, gender, archived: false, calibrationTarget: 3 });
     } else {
-      const player = club.players.find(item => item.id === data.playerId);
-      requireRule(player, 'Pemain tidak ditemukan.', 404);
       if (data.tier !== undefined) {
         requireRule(legacyStartingRatings.has(data.tier) && data.initialTier === undefined, 'Pilih tier yang valid.');
         const reason = typeof data.tierReason === 'string' ? data.tierReason.trim() : '';
@@ -399,7 +416,13 @@ export function applyHost(club, data, now, host) {
   }
   if (action === 'rescheduleSession') {
     requireRule(!session.matches.some(match => match.startedAt), 'Tanggal terkunci setelah pertandingan pertama dimulai.', 409);
-    session.date = validateSessionDate(club, data.date, now, session.id);
+    const date = validateSessionDate(club, data.date, now, session.id);
+    if (date !== session.date) for (const match of session.matches.filter(item => item.status === 'queued')) {
+      delete match.replacementRequests;
+      delete match.confirmedReplacements;
+      match.revision++;
+    }
+    session.date = date;
     return;
   }
   if (action === 'closeSession') {
@@ -462,7 +485,7 @@ export function applyHost(club, data, now, host) {
   if (action === 'moveQueuedMatch' || action === 'dismissReplacement' || action === 'confirmReplacement') {
     requireRule(match.status === 'queued' && match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
     if (action === 'confirmReplacement') {
-      requireRule(match.replacementRequests?.includes(data.playerId) && !match.confirmedReplacements?.includes(data.playerId),
+      requireRule(replacementIds(match, 'replacementRequests').includes(data.playerId) && !match.confirmedReplacements?.includes(data.playerId),
         'Permintaan sudah berubah. Muat ulang lalu coba lagi.', 409);
       (match.confirmedReplacements ??= []).push(data.playerId);
     } else if (action === 'dismissReplacement') {
@@ -484,7 +507,7 @@ export function applyHost(club, data, now, host) {
   }
   if (action === 'startMatch') {
     requireRule(match.status === 'queued', 'Pertandingan sudah berjalan atau selesai.', 409);
-    requireRule(data.revision === undefined || match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
+    requireRule(match.revision === data.revision, 'Antrean sudah berubah. Muat ulang lalu coba lagi.', 409);
     requireRule(!session.matches.some(item => item.court === match.court && item.status === 'active'), 'Lapangan masih dipakai.', 409);
     const first = courtQueue(session, match.court)[0];
     requireRule(first === match || (data.skipBlocked === true && (pendingReplacement(first) || !canStart(club, session, first))), 'Antrean pertama harus mulai dulu jika semua pemain siap.', 409);
@@ -498,16 +521,21 @@ export function applyHost(club, data, now, host) {
     match.status = 'finished';
     match.finishedAt = now.toISOString();
     match.finishOrder = ++club.sequence;
-    match.ratingVersion = 2;
+    match.ratingVersion = 3;
     for (const playerId of match.teams.flat()) {
       if (playerReady(club, session, playerId)) session.attendance[playerId].since = match.finishedAt;
     }
-    const next = courtQueue(session, match.court)[0];
-    if (next && !pendingReplacement(next) && canStart(club, session, next)) startMatch(next, now);
+    const released = new Set(match.teams.flat());
+    for (const court of activeCourts(session)) {
+      if (session.matches.some(item => item.court === court && item.status === 'active')) continue;
+      const next = courtQueue(session, court)[0];
+      if (next && (court === match.court || next.teams.flat().some(id => released.has(id))) &&
+          !pendingReplacement(next) && canStart(club, session, next)) startMatch(next, now);
+    }
     return;
   }
   if (action === 'cancelMatch') {
-    requireRule(data.revision === undefined || (match.revision === data.revision && match.status === data.expectedStatus),
+    requireRule(match.revision === data.revision && match.status === data.expectedStatus,
       'Pertandingan sudah berubah. Muat ulang lalu coba lagi.', 409);
     requireRule(['queued', 'active', 'finished', 'unscored'].includes(match.status) && !match.score, 'Pertandingan dengan skor resmi tidak bisa dibatalkan.', 409);
     match.status = 'cancelled';
@@ -524,8 +552,8 @@ export function addSignup(club, data, now) {
   if (!listed.includes(data.playerId)) listed.push(data.playerId);
 }
 
-export function requestReplacement(club, { sessionId, matchId, playerId }) {
-  const session = club.sessions.find(item => item.id === sessionId && !item.closed);
+export function requestReplacement(club, { sessionId, date, matchId, playerId }) {
+  const session = club.sessions.find(item => item.id === sessionId && item.date === date && !item.closed);
   const match = session?.matches.find(item => item.id === matchId && item.status === 'queued');
   requireRule(match && match.teams.flat().includes(playerId), 'Nama ini sudah tidak ada di antrean.', 409);
   const requests = match.replacementRequests ??= [];
@@ -580,8 +608,8 @@ export function clubView(club, now, host = false) {
         })),
         score: match.score,
         ...(host ? { scoreDeleted: Boolean(match.scoreDeleted), revision: match.revision, audit: match.audit,
-          replacementRequests: match.status === 'queued' ? match.replacementRequests ?? [] : [],
-          confirmedReplacements: match.status === 'queued' ? match.confirmedReplacements ?? [] : [] } : {}),
+          replacementRequests: match.status === 'queued' ? replacementIds(match, 'replacementRequests') : [],
+          confirmedReplacements: match.status === 'queued' ? replacementIds(match, 'confirmedReplacements') : [] } : {}),
       })),
     })),
   };

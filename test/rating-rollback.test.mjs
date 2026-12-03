@@ -35,6 +35,19 @@ for (const scenario of ['three-game placement', 'host tier override']) for (cons
   });
 }
 
+test('a match recorded by the immediate predecessor retains its v2 rating delta', () => {
+  const players = ['a', 'b', 'c', 'd'].map(id => ({ id, calibrationTarget: 3 }));
+  const matches = [3, 3, 3, 2].map((ratingVersion, i) => ({ ratingVersion, finishOrder: i + 1,
+    finishedAt: '2026-11-24T08:00:00Z', teams: [['a', 'b'], ['c', 'd']], score: [21, 19] }));
+  const replay = (roster, results) => standings({players: roster, sessions: [{matches: results}]}, ['2026-11']).get('a');
+  const previousPlayers = players.map(({ id }) => ({ id }));
+  const previousMatches = matches.map(match => ({ ...match, ratingVersion: match.ratingVersion === 3 ? undefined : 2 }));
+  const expected = replay(previousPlayers, previousMatches).rating - replay(previousPlayers, previousMatches.slice(0, 3)).rating;
+  const before = replay(players, matches.slice(0, 3)), after = replay(players, matches);
+  assert.equal(after.rating - before.rating, expected);
+  assert.equal(after.monthly.get('2026-11') - before.monthly.get('2026-11'), expected);
+});
+
 test('v2, rollback and redeploy use the recorded rules, even with overlapping players', () => {
   const players = ['a','b','c','d'].map(id => ({id, initialTier:'F'}));
   const matches = [2, undefined, 2].map((ratingVersion, i) => ({ratingVersion, finishOrder:i+1, finishedAt:'2026-11-24T08:00:00Z', teams:[['a','b'],['c','d']], score:[21,19]}));

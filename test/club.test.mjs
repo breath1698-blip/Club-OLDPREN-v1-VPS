@@ -119,7 +119,11 @@ async function sessionWithPlayers(f, count = 4, date) {
     return result.sessions[0].matches.at(-1).id;
   }
   const operate = (action, matchId) => write({ action, sessionId, matchId });
-  const start = matchId => operate('startMatch', matchId);
+  const start = async matchId => {
+    const { value } = await f.request('/api/host', undefined, cookie);
+    const match = value.sessions.find(s => s.id === sessionId).matches.find(m => m.id === matchId);
+    return write({ action: 'startMatch', sessionId, matchId, revision: match.revision });
+  };
   const finish = matchId => operate('finishMatch', matchId);
   const score = (matchId, score, revision = 0) => write({ action: 'score', sessionId, matchId, revision, score });
   return { cookie, act, write, players, sessionId, teams, create, start, finish, score };
@@ -371,6 +375,8 @@ test('host memilih tier awal, hanya pemain otomatis mendapat bonus kalibrasi', a
   assert.equal(senior.tier, 'A');
   assert.equal(senior.calibration, null);
   assert.equal(senior.games, 0);
+  const reset = await s.write({ action: 'editPlayer', playerId: senior.id, initialTier: null });
+  assert.equal(reset.players.find(player => player.id === senior.id).tier, '?');
 
   const manualId = s.players[0];
   const autoId = s.players[1];
@@ -530,8 +536,11 @@ test('host bisa memindah antrean sekaligus mulai, dengan cek kesiapan dan versi 
   assert.equal((await s.act(move)).status, 409);
   assert.equal((await s.act({ action: 'createMatch', sessionId: s.sessionId, court: 2, teams: s.teams })).status, 409);
   await s.write({ ...move, start: false });
-  assert.equal((await s.act({ action: 'startMatch', sessionId: s.sessionId, matchId: queued })).status, 409);
+  assert.equal((await s.act({ action: 'startMatch', sessionId: s.sessionId, matchId: queued, revision: 1 })).status, 409);
+  const attendance = { action: 'attendance', sessionId: s.sessionId, playerId: s.players[4] };
+  await s.write({ ...attendance, status: 'rest' });
   await s.finish(active);
+  await s.write({ ...attendance, status: 'ready' });
   const secondHost = await f.login(1);
   const updatedMove = { ...move, revision: 1, court: 1 };
   const results = await Promise.all([s.act(updatedMove), f.request('/api/host', updatedMove, secondHost)]);
@@ -549,7 +558,7 @@ test('host bisa melewati antrean yang tertahan dan memproses permintaan penggant
   const ready = await s.create(1, [s.players.slice(7, 9), s.players.slice(9, 11)]);
   const start = { action: 'startMatch', sessionId: s.sessionId, matchId: ready, revision: 0 };
   assert.equal((await s.act(start)).status, 409);
-  const request = { sessionId: s.sessionId, matchId: blocked, playerId: s.players[0] };
+  const request = { sessionId: s.sessionId, date: (await f.members()).value.sessions[0].date, matchId: blocked, playerId: s.players[0] };
   const route = '/api/club/' + groupKey + '/replacement';
   assert.equal((await f.request(route, { ...request, playerId: s.players[11] })).status, 409);
   assert.equal((await f.request('/api/club/palsu/replacement', request)).status, 404);
@@ -573,7 +582,8 @@ test('permintaan pengganti belum dikonfirmasi tidak menahan laga', async t => {
   const active = await s.create();
   await s.start(active);
   const matchId = await s.create(1, [s.players.slice(4, 6), s.players.slice(6, 8)]);
-  await f.request('/api/club/' + groupKey + '/replacement', { sessionId: s.sessionId, matchId, playerId: s.players[4] });
+  const date = (await f.members()).value.sessions[0].date;
+  assert.equal((await f.request('/api/club/' + groupKey + '/replacement', { sessionId: s.sessionId, date, matchId, playerId: s.players[4] })).status, 200);
   await s.finish(active);
   assert.equal((await f.members()).value.sessions[0].matches.find(match => match.id === matchId).status, 'active');
 });
@@ -585,7 +595,7 @@ test('konfirmasi host menghentikan mulai otomatis dan membatalkan kontrol host l
   const matchId = await s.create(1, [s.players.slice(4, 6), s.players.slice(6, 8)]);
   const start = { action: 'startMatch', sessionId: s.sessionId, matchId };
   const move = { ...start, action: 'moveQueuedMatch', court: 2, start: true };
-  const request = { ...start, playerId: s.players[4] };
+  const request = { ...start, date: (await f.members()).value.sessions[0].date, playerId: s.players[4] };
   const confirm = { ...request, action: 'confirmReplacement', revision: 0 };
   assert.equal((await f.request('/api/club/' + groupKey + '/replacement', request)).status, 200);
   assert.equal((await f.request('/api/host', confirm)).status, 401);
@@ -604,13 +614,33 @@ test('konfirmasi host menghentikan mulai otomatis dan membatalkan kontrol host l
   assert.equal(view.sessions[0].matches.find(match => match.id === matchId).status, 'active');
 });
 
+test('reschedule clears holds and rejects stale replacement requests; releasing players starts another court', async t => {
+  const f = await fixture(t), s = await sessionWithPlayers(f, 8);
+  const queued = await s.create(1, [[s.players[0], s.players[4]], s.players.slice(5, 7)]);
+  const route = '/api/club/' + groupKey + '/replacement';
+  const request = { sessionId: s.sessionId, matchId: queued, playerId: s.players[0], date: (await f.members()).value.sessions[0].date };
+  assert.equal((await f.request(route, request)).status, 200);
+  await s.write({ ...request, action: 'confirmReplacement', revision: 0 });
+  const rescheduled = await s.write({ action: 'rescheduleSession', sessionId: s.sessionId, date: '2026-12-01' });
+  assert.deepEqual(rescheduled.sessions[0].matches[0].confirmedReplacements, []);
+  assert.equal((await f.request(route, request)).status, 409);
+  assert.equal((await s.act({ ...request, action: 'startMatch' })).status, 409);
+  assert.equal((await s.act({ ...request, action: 'cancelMatch' })).status, 409);
+  await s.write({ action: 'cancelMatch', sessionId: s.sessionId, matchId: queued, revision: 2, expectedStatus: 'queued' });
+  const running = await s.create(2);
+  await s.start(running);
+  const next = await s.create(1, [[s.players[0], s.players[4]], s.players.slice(5, 7)]);
+  const done = await s.finish(running);
+  assert.equal(done.sessions[0].matches.find(m => m.id === next).status, 'active');
+});
+
 test('edit tier oleh host berlaku sesudah laga lama dan tidak menambah MVP', async t => {
   const f = await fixture(t), s = await sessionWithPlayers(f);
   const match = await s.create();
   await s.start(match);
   await s.finish(match);
-  const adjust = { action: 'editPlayer', playerId: s.players[0], name: 'Dimas Saputra', nickname: 'Dimas',
-    tier: 'SS', tierReason: 'Penilaian host', tierRevision: 0 };
+  const adjust = { action: 'editPlayer', playerId: s.players[0], tier: 'SS', tierReason: 'Penilaian host', tierRevision: 0 };
+  await s.write({ action: 'editPlayer', playerId: s.players[0], name: 'Dimas Adi' });
   assert.equal((await f.request('/api/host', adjust)).status, 401);
   assert.equal((await s.act({ ...adjust, tierReason: ' ' })).status, 400);
   await s.write(adjust);
@@ -619,6 +649,7 @@ test('edit tier oleh host berlaku sesudah laga lama dan tidak menambah MVP', asy
   await s.score(match, [21, 6]);
   const member = (await f.members()).value;
   const player = member.players.find(item => item.id === s.players[0]);
+  assert.equal(player.name, 'Dimas Adi');
   assert.equal(player.tier, 'SS');
   assert.equal(player.calibration, null);
   assert.equal(player.wins, 1);

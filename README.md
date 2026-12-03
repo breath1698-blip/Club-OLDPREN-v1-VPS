@@ -54,7 +54,7 @@ Simpan unit sebagai /etc/systemd/system/club-oldpren.service. Jalankan sudo syst
 
 ## Cara pakai
 
-- **Roster** untuk mengisi nama lengkap, nama panggilan opsional, dan tier awal. Pilih F–SS untuk langsung aktif di tier tersebut. Pilih kalibrasi otomatis untuk mulai di F dengan kalibrasi lima pertandingan resmi. Tier awal bisa diubah sampai pemain punya skor resmi pertama.
+- **Roster** untuk mengisi nama lengkap, nama panggilan opsional, dan tier awal. Pilih F–SS untuk langsung aktif di tier tersebut. Pemain baru dengan kalibrasi otomatis tampil sebagai `?` sampai memiliki tiga skor resmi. Pemain lama meneruskan kalibrasi lima laga. Tier awal bisa diubah sebelum skor resmi pertama; setelah itu host dapat menyesuaikan tier dengan alasan.
 - **Akun** untuk mengganti username atau password host yang sedang login. Perubahan memerlukan password saat ini dan mengakhiri sesi login akun itu. Password baru harus minimal 14 karakter.
 - **Sesi Selasa** di dashboard anggota untuk memilih nama dan mendaftar pada tanggal yang ditetapkan host. Selama sesi masih terbuka, pendaftaran tetap memakai tanggal sesi itu. Setelah host menutup sesi (atau jika tidak ada sesi terbuka), pendaftaran memakai Selasa berikutnya. Host bisa menentukan tanggal saat membuka sesi dan mengubahnya sebelum laga pertama dimulai. Pendaftaran tetap tersimpan per tanggal.
 - Saran lapangan berdasarkan jumlah yang mendaftar dengan minimum dua lapangan. Mulai dari 21 pemain, saran naik ke tiga lapangan. Di 28 pemain, saran naik ke empat. Host menetapkan jumlah lapangan saat membuka sesi.
@@ -67,7 +67,7 @@ Simpan unit sebagai /etc/systemd/system/club-oldpren.service. Jalankan sudo syst
 
 - Tier F mulai dari 0. Tiap 500 poin naik satu tier sampai SS mulai dari 3.500. Pemain baru dengan kalibrasi otomatis mulai dari tengah Tier F.
 - Kekuatan tiap tim dihitung dari rata-rata rating pemainnya. Selisih hingga 100 poin dianggap setara dan hasilnya ±16 poin. Saat tim lebih kuat menang, perpindahannya 2–8 poin. Saat tim lebih lemah menang, perpindahannya 24–30 poin. Selisih skor yang lebih besar menaikkan perpindahan dalam kisaran itu.
-- Selama lima pertandingan kalibrasi, kemenangan memberi tiga kali poin dan pengurangan karena kalah dibagi dua (dibulatkan ke atas). Tier awal manual langsung memakai aturan reguler.
+- Selama kalibrasi, kemenangan memberi tiga kali poin dan pengurangan karena kalah dibagi dua (dibulatkan ke atas). Setelah tiga skor resmi, penempatan pemain baru mempertimbangkan kekuatan lawan, partner, dan hasil laga. Penempatan dan penyesuaian tier oleh host tidak dihitung sebagai kenaikan MVP. Tier awal manual langsung memakai aturan reguler.
 - Laga lama dihitung ulang dengan aturan yang berlaku saat laga itu dimainkan, lalu dipetakan ke skala baru sebelum laga dengan aturan baru. Pemetaan mempertahankan tier pemain dan tidak dihitung sebagai kenaikan MVP.
 
 ## Backup dan akses

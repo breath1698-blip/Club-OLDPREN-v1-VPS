@@ -24,16 +24,15 @@ function sessionGames(session) {
   return counts;
 }
 
-function tierField(player) {
+function tierField(player, initial) {
   const calibrating = player && player.calibration !== null && player.calibration < player.calibrationTarget;
-  const selected = calibrating ? null : player?.tier;
+  const selected = initial ? player?.initialTier : calibrating ? null : player?.tier;
   const options = tiers.slice().reverse().map(tier => '<option value="' + tier + '"' +
     (tier === selected ? ' selected' : '') + '>Tier ' + tier + '</option>').join('');
-  const calibrate = '<option value="">' + (player ? 'Lanjutkan kalibrasi (' + player.calibration + '/' + player.calibrationTarget + ')' :
-    '? · Kalibrasi 3 laga') + '</option>';
-  return '<label>' + (player ? 'Tier saat ini' : 'Tier awal') + '<select name="tier">' +
-    (!selected ? calibrate : '') + options +
-    '</select></label>';
+  const calibrate = '<option value="">' + (initial ? 'Kalibrasi otomatis' :
+    'Lanjutkan kalibrasi (' + player.calibration + '/' + player.calibrationTarget + ')') + '</option>';
+  return '<label>' + (initial ? 'Tier awal' : 'Tier saat ini') + '<select name="tier">' +
+    (initial || !selected ? calibrate : '') + options + '</select></label>';
 }
 
 const activePlayerCourts = session => new Map(session.matches.filter(match => match.status === 'active')
@@ -122,13 +121,14 @@ export async function host() {
 
   function courtMatch(session, match, nicknames, queuePosition, startAllowed, blockers = []) {
     const common = { sessionId: session.id, matchId: match.id, revision: match.revision };
-    const held = match.confirmedReplacements.length > 0;
-    const requests = match.replacementRequests.map(id => match.teams.flat().find(player => player.id === id)).filter(Boolean);
+    const confirmed = match.confirmedReplacements ?? [];
+    const held = confirmed.length > 0;
+    const requests = (match.replacementRequests ?? []).map(id => match.teams.flat().find(player => player.id === id)).filter(Boolean);
     return '<section class="match"><div class="section-head">' + badge(queuePosition ? 'Antrean ' + queuePosition : matchStatus[match.status]) +
       (blockers.length ? badge('Menunggu pemain') : '') + '</div>' + teams(match, { withTier: true, nicknames }) +
       (blockers.length ? '<p class="muted">' + esc(blockers.join(' · ')) + '</p>' : '') +
       requests.map(player => '<div class="actions"><span>' + esc(player.display) + ' minta pengganti</span>' +
-        (match.confirmedReplacements.includes(player.id) ? badge('Dikonfirmasi host') :
+        (confirmed.includes(player.id) ? badge('Dikonfirmasi host') :
           actionButton('Konfirmasi dan tahan laga', { ...common, action: 'confirmReplacement', playerId: player.id }, 'button compact')) +
         actionButton('Abaikan permintaan', { ...common, action: 'dismissReplacement', playerId: player.id }, 'button compact') + '</div>').join('') +
       '<div class="actions">' +
@@ -136,7 +136,7 @@ export async function host() {
         startAllowed && !blockers.length ? actionButton(held ? 'Tetap mulai tanpa pengganti' : queuePosition > 1 ? 'Mulai laga ini dulu' : 'Mulai laga',
           { ...common, action: 'startMatch', skipBlocked: queuePosition > 1, startWithReplacement: held }, 'button solid compact') : '') +
       (queuePosition ? button('Ganti pemain', 'type="button" data-edit-queue="' + esc(match.id) + '"', 'button compact') : '') +
-      (queuePosition && emptyCourts(session).length ? button('Pindah lapangan', 'type="button" data-move-queue="' + esc(match.id) + '"', 'button compact') : '') +
+      (queuePosition && match.confirmedReplacements && emptyCourts(session).length ? button('Pindah lapangan', 'type="button" data-move-queue="' + esc(match.id) + '"', 'button compact') : '') +
       actionButton('Batalkan', { ...common, action: 'cancelMatch', expectedStatus: match.status }, 'button compact') + '</div></section>';
   }
 
@@ -155,14 +155,14 @@ export async function host() {
         return '<article class="panel court"><h3>Lapangan ' + court + '</h3>' +
           (active ? courtMatch(session, active, nicknames, 0, false) : empty('Lapangan kosong.')) +
           (queue.length ? '<h4>Antrean (' + queue.length + '/2)</h4>' + queue.map((match, index) => courtMatch(session,
-            match, nicknames, index + 1, !active && (index === 0 || blockers[0].length > 0 || queue[0].confirmedReplacements.length > 0), blockers[index])).join('') : '') +
+            match, nicknames, index + 1, !active && (index === 0 || blockers[0].length > 0 || queue[0].confirmedReplacements?.length > 0), blockers[index])).join('') : '') +
           (queue.length < 2 ? button('Susun laga', 'type="button" data-court="' + court + '"', 'button full') : '') + '</article>';
       }).join('') + '</div></section>';
   }
 
   function moveQueue(session, match) {
     const blockers = queueBlockers(session, match, activePlayerCourts(session));
-    const pending = match.confirmedReplacements.length > 0;
+    const pending = match.confirmedReplacements?.length > 0;
     const dialog = popup('Pindah dari Lapangan ' + match.court, '<form class="stack" id="move-queue">' +
       '<label>Lapangan kosong<select name="court">' + emptyCourts(session).map(court =>
         '<option value="' + court + '">Lapangan ' + court + '</option>').join('') + '</select></label>' +
@@ -280,22 +280,26 @@ export async function host() {
 
   function playerDialog(player) {
     const title = player ? 'Edit pemain' : 'Tambah pemain';
+    const history = player?.tierAdjustments ?? [];
+    const initialTier = !player || !player.games && !history.length;
+    const canAdjustTier = !initialTier && Array.isArray(player?.tierAdjustments);
+    const tierInput = initialTier || canAdjustTier ? tierField(player, initialTier) : '';
     const dialog = popup(title, '<form id="player-form" class="stack">' +
       field('name', 'Nama lengkap', 'maxlength="100" required value="' + esc(player?.name) + '"') +
       field('nickname', 'Nama panggilan (opsional)', 'maxlength="50" value="' + esc(player?.nickname) + '"') +
       '<label>Gender (opsional)<select name="gender"><option value="">Belum diisi</option>' +
       Object.entries(genderLabels).map(([value, label]) => '<option value="' + value + '"' +
         (value === player?.gender ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label>' +
-      tierField(player) +
-      (player ? '<div id="tier-reason" hidden>' + field('tierReason', 'Alasan penyesuaian tier', 'maxlength="200" disabled') +
+      tierInput +
+      (canAdjustTier ? '<div id="tier-reason" hidden>' + field('tierReason', 'Alasan penyesuaian tier', 'maxlength="200" disabled') +
         '<p class="muted">Penyesuaian berlaku setelah laga yang sudah selesai.</p></div>' : '') +
       '<button class="button solid full">' + (player ? 'Simpan pemain' : title) + '</button></form>' +
-      (player?.tierAdjustments.length ? '<details><summary>Riwayat penyesuaian tier</summary><ul class="history">' +
-        player.tierAdjustments.slice().reverse().map(entry => '<li><time>' + esc(dateShort(entry.at)) + '</time><span>' +
+      (history.length ? '<details><summary>Riwayat penyesuaian tier</summary><ul class="history">' +
+        history.slice().reverse().map(entry => '<li><time>' + esc(dateShort(entry.at)) + '</time><span>' +
           esc(entry.tier + ' · ' + entry.host + ' · ' + entry.reason) + '</span></li>').join('') + '</ul></details>' : '') +
       (player ? button(player.archived ? 'Aktifkan kembali' : 'Arsipkan pemain', 'type="button" id="archive-player"', 'quiet roster-archive') : ''));
     const tierControl = dialog.querySelector('[name="tier"]');
-    if (player) {
+    if (canAdjustTier) {
       const reason = dialog.querySelector('[name="tierReason"]');
       tierControl.addEventListener('change', () => {
         const changed = Boolean(tierControl.value) && (tierControl.value !== player.tier ||
@@ -306,12 +310,16 @@ export async function host() {
       });
     }
     bindForm('player-form', form => {
-      const changes = { action: player ? 'editPlayer' : 'addPlayer', playerId: player?.id, name: form.get('name'), nickname: form.get('nickname') };
+      const changes = { action: player ? 'editPlayer' : 'addPlayer', playerId: player?.id };
+      for (const field of ['name', 'nickname']) {
+        if (!player || form.get(field) !== player[field]) changes[field] = form.get(field);
+      }
       const gender = form.get('gender') || null;
       if (gender !== (player?.gender ?? null)) changes.gender = gender;
-      if (!player) changes.initialTier = form.get('tier') || null;
-      else if (form.has('tierReason')) Object.assign(changes, {
-        tier: form.get('tier'), tierReason: form.get('tierReason'), tierRevision: player.tierAdjustments.length,
+      const tier = form.get('tier') || null;
+      if (initialTier && tier !== player?.initialTier) changes.initialTier = tier;
+      if (form.has('tierReason')) Object.assign(changes, {
+        tier, tierReason: form.get('tierReason'), tierRevision: history.length,
       });
       return update(changes, dialog);
     }, dialog);
@@ -476,7 +484,9 @@ export async function host() {
             !row.dataset.attendanceName.toLocaleLowerCase('id').includes(query);
         }
         for (const [index, check] of checks.entries()) {
-          if (rows[index].hidden) selectedAttendance.delete(check.dataset.attendanceSelect);
+          if (attendanceFilter !== 'all' && attendanceFilter !== rows[index].dataset.attendanceStatus) {
+            selectedAttendance.delete(check.dataset.attendanceSelect);
+          }
         }
         for (const group of root.querySelectorAll('[data-attendance-group]')) group.hidden = !group.querySelector('[data-attendance-name]:not([hidden])');
         noResults.hidden = rows.some(row => !row.hidden);

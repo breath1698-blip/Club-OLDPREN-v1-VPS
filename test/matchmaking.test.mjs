@@ -43,6 +43,13 @@ test('first-timers get priority and a busy player can be pinned only for a futur
   assert.equal(pinned[0], ids[0]);
   assert.ok(pinned.slice(1).every(id => ids.indexOf(id) >= 6));
 });
+test('one open slot considers the only balanced player even in a large tied pool', () => {
+  const f = fixture(21);
+  // With the deterministic shuffle the last candidate used to fall outside the 16-player sample.
+  for (const i of [0, 1, 2, 20]) f.club.players[i].initialTier = 'SS';
+  assert.deepEqual(f.options([...f.ids.slice(0, 3), null]), [[[f.ids[0], f.ids[1]], [f.ids[2], f.ids[20]]]]);
+});
+
 test('partner and opponent scoring is independent of team and player order',()=>{
   const f=fixture(4);const [a,b,c,d]=f.ids;
   f.session.matches.push({teams:[[a,b],[c,d]],status:'finished',finishOrder:1},{teams:[[a,c],[b,d]],status:'unscored',finishOrder:2});

@@ -1,6 +1,6 @@
 import { layout, hero, esc } from './ui.js?v=14';
-import { member } from './member.js?v=16';
-import { host } from './host.js?v=25';
+import { member } from './member.js?v=17';
+import { host } from './host.js?v=26';
 
 const path = location.pathname;
 try {

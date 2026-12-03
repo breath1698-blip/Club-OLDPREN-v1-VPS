@@ -85,7 +85,16 @@ export async function member(path) {
       '</select></label><p class="muted">Host akan cek permintaan dan pilih pengganti.</p>' +
       '<button class="button solid">Kirim ke host</button></form>');
     bindForm('request-replacement', async form => {
-      await api(endpoint + '/replacement', { sessionId: session.id, matchId: match.id, playerId: form.get('playerId') });
+      try {
+        await api(endpoint + '/replacement', { sessionId: session.id, date: session.date, matchId: match.id, playerId: form.get('playerId') });
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        data = await api(endpoint);
+        dialog.close();
+        render();
+        feedback(error.message, true);
+        return;
+      }
       dialog.close();
       feedback('Permintaan dikirim ke host.');
     }, dialog);
@@ -174,9 +183,9 @@ export async function member(path) {
     if (document.hidden || document.querySelector('dialog') || root.querySelector('form :focus')) return;
     try {
       const updated = await api(endpoint);
-      if (JSON.stringify(updated) !== JSON.stringify(data) && !root.querySelector('form :focus')) {
+      if (JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus')) {
         data = updated;
-        if (!document.querySelector('dialog')) render();
+        render();
       }
     } catch { /* Tampilkan data sebelumnya sampai sambungan pulih. */ }
   }, 15000);
