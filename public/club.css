@@ -160,6 +160,7 @@ select { max-width: 100%; }
 .host-list small { display: block; }
 .host-list .compact-label { min-width: 110px; }
 .host-list select { min-height: 36px; padding: 4px 6px; }
+.host-list .attendance-ready { background: #bbf7d0; border-color: #15803d; color: #14532d; }
 .host-list .actions { flex: 0 0 auto; }
 .host-list li[hidden] { display: none; }
 .attendance-check { display: flex; align-items: center; gap: 7px; min-height: 38px; }

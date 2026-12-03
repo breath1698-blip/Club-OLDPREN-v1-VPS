@@ -106,7 +106,7 @@ export async function host() {
           '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
           '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played.get(player.id) ?? 0) + 'x main</span></div></div>' +
           tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
-          '">' + statusOption(status) + '</select></label></li>';
+          '"' + (status === 'ready' ? ' class="attendance-ready"' : '') + '>' + statusOption(status) + '</select></label></li>';
       }).join('') + '</ul></div>' : '').join('');
     return '<details class="panel" id="attendance-panel"' + (attendanceOpen ? ' open' : '') +
       '><summary>Kehadiran pemain <span class="muted">(' + session.present + ' hadir)</span></summary>' +
