@@ -1,0 +1,17 @@
+name: Approve Oldpren production deployment
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  approve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Record approval for the VPS
+        run: printf '%s\n' 'Approved. The VPS independently verifies this run and deploys this exact main revision.'
