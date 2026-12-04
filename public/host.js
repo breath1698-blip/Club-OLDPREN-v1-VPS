@@ -1,5 +1,5 @@
 import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=26';
+import { tournamentPage, bindTournament } from './tournament.js?v=27';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
@@ -398,10 +398,17 @@ export async function host() {
         if (requested !== generation || !dialog.open) return;
         options = suggestion.alternatives;
       }
+      const lineup = options[next].flat();
+      if (lineup.some(id => !choices.some(player => player.id === id))) {
+        data = await api(endpoint);
+        dialog.close();
+        render();
+        throw new Error('Daftar pemain siap sudah berubah. Buka Susun laga lagi.');
+      }
       search.value = '';
       for (const control of selectors) control.value = '';
       refreshOptions();
-      options[next].flat().forEach((playerId, index) => { selectors[index].value = playerId; });
+      lineup.forEach((playerId, index) => { selectors[index].value = playerId; });
       indicator.textContent = options.length === 1 ? 'Hanya satu susunan sesuai giliran, keseimbangan, dan pilihan manual.' : `Pilihan ${next + 1} dari ${options.length}`;
       next = (next + 1) % options.length;
       refreshOptions();

@@ -150,7 +150,7 @@ function legCard(session, match, leg, i, editable, correctable) {
       '</div><div class="actions"><button class="button solid compact">Simpan skor</button>' +
       '<button class="button compact" value="tournamentStop" formnovalidate>Hentikan laga</button></div></form>';
   }
-  if (correctable && !match.forfeit && leg.status === 'done' && !(relay && i === 0 && match.legs[1]?.started && !match.legs[1].score)) {
+  if (correctable && !match.forfeit && leg.status === 'done' && !(relay && i === 0 && match.legs[1]?.status === 'active')) {
     controls = '<details><summary>Koreksi skor</summary>' + formStart(session, match, 'tournamentCorrectScore', i) +
       '<div class="score-fields">' + leg.score.map((points, side) => '<label>' + (carry ? 'Skor total ' : 'Skor ') +
         esc(session.tournament.teams.find(team => team.id === match.sides[side]).name) +
@@ -283,7 +283,7 @@ export function tournamentPage(sessions, roster, host = false) {
       esc(dateText(session.date)) + '</p></div>' + badge(t.status === 'finished' ? 'Juara ' + getTeam(t.winner).name :
         t.status === 'cancelled' ? 'Dibatalkan' : 'Berlangsung') + '</div>' +
       '<dl class="tournament-meta"><div><dt>Tim</dt><dd>' + teamSizeOf(t) + ' pemain · ' +
-      (teamSizeOf(t) === 2 ? 'Satu laga ganda' : 'Dua laga ganda, skor dijumlah') + '</dd></div>' +
+      (teamSizeOf(t) === 2 ? 'Satu laga ganda' : t.scoring === 'relay' ? 'Dua laga ganda, skor estafet' : 'Dua laga ganda, skor dijumlah') + '</dd></div>' +
       '<div><dt>Turnamen</dt><dd>Lapangan ' + t.courts.join(', ') + '</dd></div>' +
       (t.status === 'running' ? '<div><dt>Reguler</dt><dd>Lapangan ' +
         session.activeCourts.filter(court => !t.courts.includes(court)).join(', ') + '</dd></div>' : '') + '</dl>' +
@@ -405,7 +405,7 @@ export function bindTournament(update, sessions = []) {
       const session = sessions.find(item => item.tournament?.id === id || item.pastTournaments.some(t => t.id === id));
       const tournament = session.tournament?.id === id ? session.tournament : session.pastTournaments.find(item => item.id === id);
       if (!tournament || !['running', 'finished'].includes(tournament.status)) return;
-      const { openTournamentImage } = await import('./tournament-image.js?v=11');
+      const { openTournamentImage } = await import('./tournament-image.js?v=12');
       await openTournamentImage(tournament, session.date, formats[tournament.format], tournament.status === 'running');
     }));
   }

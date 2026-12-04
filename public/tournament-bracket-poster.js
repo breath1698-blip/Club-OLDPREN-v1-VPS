@@ -110,7 +110,7 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
       rect(x + 6, topY, cardWidth - 12, 34, won ? '#304738' : '#223a49');
       text(slotName(id, match.sources[index]) + (incoming[index] ? ' · ' + incoming[index] : ''),
         x + 12, topY + 12, 12, won ? accent : ink, cardWidth - 46);
-      if (!schedule && match.legs.length) text(String(score(match, index)), x + cardWidth - 12, topY + 21, 17, ink, 38, 'right');
+      if (!schedule && match.legs.some(leg => leg.score)) text(String(score(match, index)), x + cardWidth - 12, topY + 21, 17, ink, 38, 'right');
       const names = displayNames(match, index);
       if (names) text(names, x + 12, topY + 27, 10, muted, cardWidth - 49);
     });

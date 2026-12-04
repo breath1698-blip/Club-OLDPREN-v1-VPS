@@ -232,9 +232,15 @@ test('host roles play a relay from 21–10 to 42–26 without taking regular cou
   actLeg('tournamentScore', 0, { score: [21, 10] });
   assert.equal(match.status, 'paired');
   assert.deepEqual(clubView(club, now).sessions[0].tournament.matches[0].totalScore, [21, 10]);
+  const previousSecond = match.legs[1].revision;
+  actLeg('tournamentCorrectScore', 0, { score: [21, 11] });
+  assert.throws(() => actLeg('tournamentStart', 1, { court: 4, revision: previousSecond }), /Laga ganda sudah berubah/);
   actLeg('tournamentStart', 1, { court: 4 }, 'host-kedua');
-  assert.throws(() => actLeg('tournamentCorrectScore', 0, { score: [21, 11] }), /Ganda 2 sudah dimulai/);
-  assert.throws(() => actLeg('tournamentScore', 1, { score: [42, 9] }), /melanjutkan/);
+  assert.throws(() => actLeg('tournamentCorrectScore', 0, { score: [21, 12] }), /Ganda 2 sudah dimulai/);
+  actLeg('tournamentStop', 1, {});
+  actLeg('tournamentCorrectScore', 0, { score: [21, 12] });
+  actLeg('tournamentStart', 1, { court: 4 });
+  assert.throws(() => actLeg('tournamentScore', 1, { score: [42, 11] }), /melanjutkan/);
   actLeg('tournamentScore', 1, { score: [42, 26] }, 'host-kedua');
   assert.deepEqual(clubView(club, now).sessions[0].tournament.matches[0].totalScore, [42, 26]);
   assert.equal(tournament.winner, match.sides[0]);
@@ -248,6 +254,28 @@ test('host roles play a relay from 21–10 to 42–26 without taking regular cou
   const hostStats = clubView(club, now, true).sessions[0].tournament.playerStats[playerId];
   assert.deepEqual(publicStats, { shortName: 'Dandy', tier: 'F', wins: 1, games: 1 });
   assert.deepEqual(hostStats, { ...publicStats, gender: 'pria' });
+});
+
+test('correcting a relay carry leaves a started dependent fixture unchanged', () => {
+  const { act, open, session, playerIds } = fixture();
+  open({ playerIds });
+  const t = session.tournament, [a, b, final] = t.matches;
+  const step = (action, match, fields = {}) => act(action, { tournamentId: t.id, matchId: match.id, ...fields });
+  const prepare = match => step('tournamentPairs', match, { pairs: match.sides.map(id => t.teams.find(team => team.id === id).players.slice(0, 2)) });
+  for (const match of [a, b]) {
+    prepare(match);
+    for (const [legIndex, score] of [[0, [21, 10]], [1, [42, 26]]]) {
+      step('tournamentStart', match, { legIndex, revision: 0, court: 3 });
+      step('tournamentScore', match, { legIndex, revision: 1, score });
+    }
+  }
+  prepare(final);
+  step('tournamentStart', final, { legIndex: 0, revision: 0, court: 3 });
+  const previous = structuredClone(final);
+  step('tournamentCorrectScore', a, { legIndex: 0, revision: 2, score: [21, 11] });
+  assert.deepEqual(final, previous);
+  assert.deepEqual(a.legs[1].score, [42, 26]);
+  assert.deepEqual(a.legs[0].audit[0].previous, [21, 10]);
 });
 
 test('turnamen lama memakai agregat dan laga penentunya sendiri', () => {

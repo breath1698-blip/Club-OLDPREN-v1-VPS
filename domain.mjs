@@ -606,7 +606,8 @@ function validateTournamentScore(tournament, match, data) {
     if (data.legIndex === 0) {
       requireRule(Math.max(...data.score) === 21, 'Ganda 1 selesai saat satu tim mencapai 21 poin.');
       const second = match.legs[1];
-      requireRule(!second?.started || second.score, 'Ganda 2 sudah dimulai. Skor Ganda 1 tidak bisa dikoreksi saat laga berjalan.', 409);
+      requireRule(second?.status !== 'active',
+        'Ganda 2 sudah dimulai. Hentikan laga untuk mengoreksi skor Ganda 1.', 409);
       if (second?.score) validateRelayFinish(data.score, second.score);
     } else {
       validateRelayFinish(match.legs[0].score, data.score);
@@ -708,6 +709,14 @@ function applyTournament(club, session, data, now, host) {
       'Skor atau hasil pertemuan sudah berubah.', 409);
     validateTournamentScore(tournament, match, data);
     if (leg.score.every((points, i) => points === data.score[i])) return;
+    if (tournament.scoring === 'relay' && data.legIndex === 0) {
+      // Ganda 2 stores the final total, so changing the carry cannot change advancement.
+      (leg.audit ??= []).push({ previous: leg.score, score: data.score, at: now.toISOString(), host });
+      leg.score = data.score;
+      leg.revision++;
+      match.legs[1].revision++;
+      return;
+    }
     const affected = affectedFixtures(tournament, match);
     const started = item => item.forfeit || item.legs.some(leg => leg.started || ['active', 'done'].includes(leg.status));
     requireRule(!affected.some(started), 'Laga lanjutan sudah dimulai. Skor tidak bisa dikoreksi.', 409);
