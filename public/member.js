@@ -1,13 +1,14 @@
-import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup } from './ui.js?v=14';
+import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, winRateText } from './ui.js?v=18';
+import { tournamentPage, bindTournament } from './tournament.js?v=24';
 
-const percent = new Intl.NumberFormat('id-ID', { style: 'percent', maximumFractionDigits: 1 });
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
-const winRate = player => player.games ? percent.format(player.wins / player.games) : '<span aria-label="Belum ada hasil resmi">–</span>';
+const winRate = player => player.games ? winRateText(player) : '<span aria-label="Belum ada hasil resmi">–</span>';
 
 export async function member(path) {
   const endpoint = '/api/club/' + path.split('/')[2];
   let data = await api(endpoint);
   let selectedTier = 'all';
+  let tierQuery = '';
   let dismissSignup;
   let signupPending = false;
   let signupDraft;
@@ -181,7 +182,7 @@ export async function member(path) {
         const record = player.wins + '–' + player.losses;
         const rate = winRate(player);
         const calibration = tierCaption(player);
-        return '<tr><td>' + (player.rank ?? '–') + '</td><th scope="row"><button class="player-link" data-player="' + esc(player.id) + '">' + esc(player.display) +
+        return '<tr data-rank-name="' + esc(player.display) + '"><td>' + (player.rank ?? '–') + '</td><th scope="row"><button class="player-link" data-player="' + esc(player.id) + '">' + esc(player.display) +
           '</button><div class="mobile rank-details"><span>M–K ' + record + '</span><span>Win Rate ' + rate + '</span><small>' + calibration + '</small></div>' +
           '</th><td>' + tierBadge(player.tier) + '</td><td class="desktop">' + calibration +
           '</td><td class="desktop numeric">' + record + '</td><td class="desktop numeric">' + rate + '</td></tr>';
@@ -189,11 +190,13 @@ export async function member(path) {
       return '<tbody>' + heading + rows + '</tbody>';
     }).join('');
     const caption = all ? 'Peringkat semua tier' : 'Peringkat Tier ' + selectedTier;
-    return hero('Tierlist', 'Klub', 'Peringkat pemain Club OLDPREN', true) +
-      '<div class="board"><section aria-label="Peringkat pemain"><div class="tier-tabs' + (pending ? ' has-pending' : '') + '" role="group" aria-label="Pilih tier">' + buttons +
+    return hero('Tierlist', 'Klub', '', true) +
+      '<div class="board"><section aria-label="Peringkat pemain">' +
+      '<label class="tier-search">Cari pemain<input type="search" id="tier-search" placeholder="Nama atau panggilan" value="' +
+      esc(tierQuery) + '" autocomplete="off"></label><div class="tier-tabs' + (pending ? ' has-pending' : '') + '" role="group" aria-label="Pilih tier">' + buttons +
       '</div><div class="ranking"><table><caption class="sr">' + caption + '</caption><thead><tr><th scope="col">#</th><th scope="col">Pemain</th><th scope="col">Tier</th><th scope="col" class="desktop">Kalibrasi</th><th scope="col" class="desktop">M–K</th><th scope="col" class="desktop">Win Rate</th></tr></thead>' +
       (groups || '<tbody><tr><td colspan="6">' + empty(all ? 'Belum ada pemain.' : 'Belum ada pemain di Tier ' + selectedTier + '.') + '</td></tr></tbody>') +
-      '</table></div></section>' + sessionSummary() + '</div>';
+      '</table></div><p class="empty" id="tier-search-empty" role="status" hidden>Nama tidak ditemukan di pilihan tier ini.</p></section>' + sessionSummary() + '</div>';
   }
 
   function memberMatch(match, nicknames, queuePosition) {
@@ -207,6 +210,8 @@ export async function member(path) {
     return '<section class="member-courts"><div class="section-head"><div><h2>Lapangan</h2><p>' + esc(dateText(session.date)) + '</p></div>' +
       badge(session.courts + ' lapangan · ' + session.present + ' hadir') + '</div><div class="court-grid">' +
       session.activeCourts.map(court => {
+        if (session.tournamentCourts.includes(court)) return '<article class="panel member-court"><h3>Lapangan ' + court +
+          '</h3><a class="button compact" href="#turnamen">Dipakai turnamen</a></article>';
         const matches = session.matches.filter(match => match.court === court && ['active', 'queued'].includes(match.status));
         let queuePosition = 0;
         return '<article class="panel member-court"><h3>Lapangan ' + court + '</h3>' + (matches.length ? matches.sort((a, b) => a.status.localeCompare(b.status)).map(match => memberMatch(match, nicknames, match.status === 'queued' ? ++queuePosition : 0)).join('') : empty('Belum ada pertandingan.')) + '</article>';
@@ -282,14 +287,33 @@ export async function member(path) {
   }
 
   function render() {
-    const tab = ['sesi', 'riwayat', 'mvp'].includes(page()) ? page() : 'tierlist';
+    const tab = ['sesi', 'riwayat', 'mvp', 'turnamen'].includes(page()) ? page() : 'tierlist';
     const current = data.sessions.find(item => !item.closed);
     const choices = tab === 'sesi' ? data.players.filter(player => !data.signup.playerIds.includes(player.id))
       .sort((a, b) => a.display.localeCompare(b.display, 'id')) : [];
     const body = tab === 'sesi' ? hero('Sesi', 'Selasa', 'Pendaftaran untuk ' + dateText(data.signup.date) + ' (WIB)') + '<div class="stack">' + signup(choices) +
       (current ? courts(current) : '<section class="panel"><h2>Lapangan</h2>' + empty('Host belum membuka sesi.') + '</section>') + '</div>' :
-      tab === 'riwayat' ? history() : tab === 'mvp' ? monthlyMvp() : standings();
+      tab === 'turnamen' ? tournamentPage(data.sessions, data.players) :
+        tab === 'riwayat' ? history() : tab === 'mvp' ? monthlyMvp() : standings();
     layout('<div class="member-' + tab + '">' + body + '</div>', memberNav(tab), path);
+    if (tab === 'turnamen') bindTournament();
+    const search = root.querySelector('#tier-search');
+    if (search) {
+      const groups = [...root.querySelectorAll('.ranking tbody')];
+      const emptyResults = root.querySelector('#tier-search-empty');
+      function filterRanks() {
+        tierQuery = search.value;
+        const query = tierQuery.trim().toLocaleLowerCase('id');
+        for (const group of groups) {
+          const rows = [...group.querySelectorAll('[data-rank-name]')];
+          rows.forEach(row => { row.hidden = !row.dataset.rankName.toLocaleLowerCase('id').includes(query); });
+          group.hidden = Boolean(query) && !rows.some(row => !row.hidden);
+        }
+        emptyResults.hidden = !query || groups.some(group => !group.hidden);
+      }
+      search.addEventListener('input', filterRanks);
+      filterRanks();
+    }
     root.querySelectorAll('[data-tier]').forEach(control => control.addEventListener('click', () => {
       selectedTier = control.dataset.tier;
       render();
@@ -313,11 +337,11 @@ export async function member(path) {
   render();
   addEventListener('hashchange', render);
   setInterval(async () => {
-    if (signupPending || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus')) return;
+    if (signupPending || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus, #tier-search:focus')) return;
     try {
       const previous = data;
       const updated = await api(endpoint);
-      if (!signupPending && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus')) {
+      if (!signupPending && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus, #tier-search:focus')) {
         data = updated;
         render();
       }

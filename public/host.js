@@ -1,18 +1,9 @@
-import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button } from './ui.js?v=14';
+import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
+import { tournamentPage, bindTournament } from './tournament.js?v=24';
 
 const endpoint = '/api/host';
-const tabs = [['sesi', 'Sesi Selasa'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
+const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
 const attendanceLabels = { absent: 'Belum datang', ready: 'Siap main', rest: 'Istirahat', left: 'Sudah pulang' };
-const genderLabels = { pria: 'Laki-laki', wanita: 'Perempuan' };
-const genderShapes = {
-  pria: 'M8 6h8a2 2 0 0 1 2 2v6h-2V9h-1v13h-2v-7h-2v7H9V9H8v5H6V8a2 2 0 0 1 2-2Z',
-  wanita: 'M9 6h6l3 7-1.8.8L14.5 10l2 7H14v5h-2v-5h-1v5H9v-5H7.5l2-7-1.7 3.8L6 13Z',
-};
-function genderIcon(gender) {
-  return Object.hasOwn(genderShapes, gender) ?
-    '<svg class="gender-icon gender-' + gender + '" viewBox="0 0 24 24" fill="currentColor" role="img" aria-label="' +
-    genderLabels[gender] + '"><title>' + genderLabels[gender] + '</title><circle cx="12" cy="3" r="2"/><path d="' + genderShapes[gender] + '"/></svg>' : '';
-}
 const actionButton = (label, payload, style = 'button') =>
   button(label, 'type="button" data-action="' + esc(JSON.stringify(payload)) + '"', style);
 const needsScore = match => ['finished', 'unscored'].includes(match.status) && !match.score && !match.scoreDeleted;
@@ -35,9 +26,13 @@ function tierField(player, initial) {
     (initial || !selected ? calibrate : '') + options + '</select></label>';
 }
 
-const activePlayerCourts = session => new Map(session.matches.filter(match => match.status === 'active')
-  .flatMap(match => match.teams.flat().map(player => [player.id, match.court])));
+const activePlayerCourts = session => new Map([
+  ...session.matches.filter(match => match.status === 'active').flatMap(match => match.teams.flat().map(player => [player.id, match.court])),
+  ...(session.tournament?.matches ?? []).flatMap(match => match.legs.filter(leg => leg.status === 'active')
+    .flatMap(leg => leg.teams.flat().map(id => [id, leg.court]))),
+]);
 const emptyCourts = session => session.activeCourts.filter(court =>
+  !session.tournamentCourts.includes(court) &&
   !session.matches.some(match => match.court === court && ['active', 'queued'].includes(match.status)));
 function queueBlockers(session, match, playing) {
   return match.teams.flat().flatMap(player => {
@@ -149,6 +144,8 @@ export async function host() {
     const pendingCount = data.sessions.reduce((count, item) => count + item.matches.filter(needsScore).length, 0);
     return '<section><div class="section-head"><h2>Lapangan (' + session.courts + ')</h2><div class="actions"><button type="button" class="button compact" id="manage-courts">Kelola Lapangan</button><a class="button compact" href="#skor">Skor belum diisi (' + pendingCount + ')</a></div></div>' +
       (!session.courts ? empty('Belum ada lapangan aktif.') : '') + '<div class="court-grid">' + session.activeCourts.map(court => {
+        if (session.tournamentCourts.includes(court)) return '<article class="panel court"><h3>Lapangan ' + court +
+          '</h3><a class="button compact" href="#turnamen">Dipakai turnamen</a></article>';
         const active = session.matches.find(match => match.court === court && match.status === 'active');
         const queue = session.matches.filter(match => match.court === court && match.status === 'queued');
         const blockers = queue.map(match => queueBlockers(session, match, playing));
@@ -179,7 +176,9 @@ export async function host() {
     const available = Array.from({length:20}, (_,i) => i+1).filter(n => !numbers.includes(n));
     const rows = numbers.map(n => {
       const busyCourt = session.matches.some(m => m.court === n && ['active','queued'].includes(m.status));
-      return '<li><strong>Lapangan ' + n + '</strong>' + (busyCourt ? badge('Ada laga aktif / antre') : button('Nonaktifkan', 'type="button" data-disable-court="' + n + '"', 'button compact')) + '</li>';
+      const reserved = session.tournamentCourts.includes(n) || (session.tournamentCourts.length && session.courts - session.tournamentCourts.length === 1);
+      return '<li><strong>Lapangan ' + n + '</strong>' + (reserved ? badge('Dialokasikan selama turnamen') : busyCourt ?
+        badge('Ada laga aktif / antre') : button('Nonaktifkan', 'type="button" data-disable-court="' + n + '"', 'button compact')) + '</li>';
     }).join('');
     const dialog = popup('Kelola Lapangan', '<p>' + esc(dateText(session.date)) + ' · Perubahan hanya untuk sesi ini.</p>' +
       (rows ? '<ul class="host-list">' + rows + '</ul>' : empty('Belum ada lapangan aktif.')) +
@@ -261,6 +260,8 @@ export async function host() {
         feedback((next ? 'Laga berikutnya dimulai. ' : 'Laga selesai. ') + 'Skor bisa diisi belakangan.');
       } else {
         const captions = { deleteMatch: 'Laga telah dihapus.', deleteScore: 'Skor dihapus dari Riwayat dan statistik pemain.', score: 'Skor resmi disimpan.', addPlayer: 'Pemain ditambahkan.', editPlayer: 'Pemain diperbarui.', editQueuedMatch: 'Susunan antrean diperbarui.', removeSignup: 'Nama dikeluarkan dari daftar.', rescheduleSession: 'Tanggal sesi diperbarui.', moveQueuedMatch: payload.start ? 'Laga dipindah dan dimulai.' : 'Antrean dipindah.', confirmReplacement: 'Permintaan dikonfirmasi. Laga ditahan.', dismissReplacement: 'Permintaan diabaikan.' };
+        if (payload.action === 'tournamentSwapPlayers') feedback('Pemain sudah ditukar.');
+        if (payload.action === 'tournamentDeleteCancelled') feedback('Turnamen dibatalkan sudah dihapus dari riwayat.');
         if (captions[payload.action]) feedback(captions[payload.action]);
         if (payload.action === 'bulkAttendance') feedback('Status ' + payload.playerIds.length + ' pemain diperbarui.');
         if (payload.action === 'archivePlayer') feedback(payload.archived ? 'Pemain diarsipkan.' : 'Pemain diaktifkan kembali.');
@@ -446,8 +447,11 @@ export async function host() {
       attendanceFilter = 'all';
       selectedAttendance.clear();
     }
-    const content = selected === 'akun' ? accountPage() : selected === 'roster' ? roster() : selected === 'skor' ? scores() : sessionPage(session);
-    layout(content, '<div class="host-nav">' + nav([...tabs, ['tierlist', 'Tierlist', '/?tab=tierlist']], selected) + button('Keluar', 'type="button" id="logout"', 'button compact') + '</div>', '/host');
+    const content = selected === 'turnamen' ? tournamentPage(data.sessions, data.players, true) :
+      selected === 'akun' ? accountPage() : selected === 'roster' ? roster() : selected === 'skor' ? scores() : sessionPage(session);
+    layout(content, '<div class="host-nav">' + nav([...tabs, ['tierlist', 'Tierlist', '/?tab=tierlist']], selected) +
+      '</div>', '/host', button('Keluar', 'type="button" id="logout"', 'button compact'));
+    if (selected === 'turnamen') bindTournament(update, data.sessions);
     root.querySelector('#attendance-panel')?.addEventListener('toggle', event => { attendanceOpen = event.currentTarget.open; });
     const attendanceSearch = root.querySelector('[name="search-attendance"]');
     if (attendanceSearch) {
@@ -570,7 +574,7 @@ export async function host() {
   render();
   addEventListener('hashchange', render);
   setInterval(async () => {
-    if (!data || document.hidden || busy || !['sesi', 'skor', ''].includes(page()) || document.querySelector('dialog') || root.querySelector('form :focus, #attendance-panel :focus')) return;
+    if (!data || document.hidden || busy || !['sesi', 'skor', 'turnamen', ''].includes(page()) || document.querySelector('dialog') || root.querySelector('form :focus, #attendance-panel :focus')) return;
     try {
       const updated = await api(endpoint);
       if (!busy && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus, #attendance-panel :focus')) {
