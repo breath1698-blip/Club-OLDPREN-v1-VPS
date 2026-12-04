@@ -4,8 +4,12 @@ const margin = 32, cardWidth = 218, cardHeight = 99, gap = 36, row = 118;
 
 export function renderBracketPoster(tournament, date, format, logo, schedule = false) {
   const byId = new Map(tournament.teams.map(team => [team.id, team]));
-  const matches = tournament.matches.filter(match => (match.status !== 'bye' || match.winner) && (!schedule || match.stage !== 'Final penentu'))
-    .map(match => schedule ? { ...match, sides: match.sources.map(source => source.team ?? null), winner: null, legs: [] } : match);
+  const matches = tournament.matches.filter(match => match.status !== 'bye' || match.winner)
+    .map(match => ({ ...match, sides: match.sides.length ? match.sides : match.sources.map(source => {
+      if ('team' in source) return source.team;
+      const from = tournament.matches.find(item => item.id === source.match);
+      return from?.status === 'bye' ? from[source.result] : undefined;
+    }) }));
   const rounds = list => [...new Set(list.map(match => match.stage))].map(title => ({
     title, matches: list.filter(match => match.stage === title),
   }));
@@ -24,7 +28,7 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
   const high = tournament.format === 'double' ? top + upperHeight + lowerHeight + 152 :
     tournament.format === 'groups' ? 470 + groupGames.reduce((sum, games) => sum + groupH(games) + 14, 0) :
       top + laneHeight(single) + 63;
-  const scale = Math.min(1.5, 4096 / wide, 7400 / high);
+  const scale = Math.min(1.5, 4096 / wide, 7400 / high, Math.sqrt(16_000_000 / (wide * high)));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(wide * scale);
   canvas.height = Math.round(high * scale);
@@ -33,15 +37,16 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
   ctx.scale(scale, scale);
   const short = id => tournament.playerStats?.[id]?.shortName ?? tournament.names[id];
   const score = (match, side) => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[side] ?? 0), 0);
-  const lineups = (match, side) => match.legs.slice(0, 2).map(leg =>
-    leg.teams[side].map(short).join(' & ') + (match.legs.length > 1 && leg.score ? ' (' + leg.score[side] + ')' : '')).join(' / ');
+  const lineups = (match, side) => match.legs.slice(0, schedule ? 3 : 2).map(leg =>
+    (schedule && leg.court ? 'Lap. ' + leg.court + ': ' : '') + leg.teams[side].map(short).join(' & ') +
+    (!schedule && match.legs.length > 1 && leg.score ? ' (' + leg.score[side] + ')' : '')).join(' / ');
   const winner = byId.get(tournament.winner);
   const final = matches.find(match => match.id === tournament.final) ?? matches.find(match => match.stage === 'Grand final');
   const semifinalIds = matches.filter(match => match.stage === 'Semifinal').map(match => match.id);
   const qualifierName = source => (source.rank === 0 ? 'Juara' : 'Runner-up') + ' Grup ' + (source.group === 0 ? 'A' : 'B');
   function slotName(id, source) {
     if (id) return byId.get(id).name;
-    if (!schedule || !source || 'team' in source) return 'Bye';
+    if (id === null || !source || 'team' in source) return 'Bye';
     if ('group' in source) return qualifierName(source);
     const origin = matches.find(match => match.id === source.match);
     const semi = semifinalIds.indexOf(source.match);
@@ -49,7 +54,7 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
       (origin?.stage.startsWith('Upper') ? 'U' : origin?.stage.startsWith('Lower') ? 'L' : 'Laga #') + source.match;
     return (source.result === 'loser' ? 'Tim kalah ' : 'Pemenang ') + label;
   }
-  const displayNames = (match, side) => schedule ?
+  const displayNames = (match, side) => schedule && !match.legs.length ?
     byId.get(match.sides[side])?.players.map(short).join(tournament.teamSize === 2 ? ' & ' : ' / ') ?? '' : lineups(match, side);
 
   function rect(x, y, w, h, fill, border) {
@@ -88,7 +93,7 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
   } else {
     text('Juara · ' + winner.name, wide - margin - 215, 52, 19, accent);
     const side = final.sides.indexOf(winner.id);
-    text('Final ' + score(final, side) + '–' + score(final, 1 - side) +
+    text(final.forfeit ? 'Final · Lawan menyerah' : 'Final ' + score(final, side) + '–' + score(final, 1 - side) +
       (final.legs[2]?.score ? ' · Penentu ' + final.legs[2].score[side] + '–' + final.legs[2].score[1 - side] : ''),
     wide - margin - 215, 77, 15, ink, 207);
   }
@@ -97,15 +102,15 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
   function card(item, incoming = []) {
     const { match, x, y, title } = item;
     rect(x, y, cardWidth, cardHeight, panel, match.id === final.id ? accent : '#53717f');
-    text(title + (match.legs[2]?.score ? ' · Penentu ' + match.legs[2].score.join('–') : ''),
+    text(title + (!schedule && match.forfeit ? ' · Menyerah' : !schedule && match.legs[2]?.score ? ' · Penentu ' + match.legs[2].score.join('–') : ''),
       x + 9, y + 17, 12, muted, cardWidth - 18);
     match.sides.forEach((id, index) => {
       const topY = y + 23 + index * 36;
-      const won = id && id === match.winner;
+      const won = !schedule && id && id === match.winner;
       rect(x + 6, topY, cardWidth - 12, 34, won ? '#304738' : '#223a49');
       text(slotName(id, match.sources[index]) + (incoming[index] ? ' · ' + incoming[index] : ''),
         x + 12, topY + 12, 12, won ? accent : ink, cardWidth - 46);
-      if (match.legs.length) text(String(score(match, index)), x + cardWidth - 12, topY + 21, 17, ink, 38, 'right');
+      if (!schedule && match.legs.length) text(String(score(match, index)), x + cardWidth - 12, topY + 21, 17, ink, 38, 'right');
       const names = displayNames(match, index);
       if (names) text(names, x + 12, topY + 27, 10, muted, cardWidth - 49);
     });
@@ -176,7 +181,7 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
             id === match.winner ? accent : ink, w - 45);
           if (!schedule) {
             const tiebreak = match.legs[2]?.score;
-            text(String(score(match, side)) + (tiebreak ? ' (' + tiebreak[side] + ')' : ''),
+            text(match.forfeit ? (id === match.forfeit ? 'WO' : 'Menang') : String(score(match, side)) + (tiebreak ? ' (' + tiebreak[side] + ')' : ''),
               x + w - 10, topY + 25 + side * 24, 15, ink, 46, 'right');
           }
         });

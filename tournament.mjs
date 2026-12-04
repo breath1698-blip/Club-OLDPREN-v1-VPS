@@ -121,8 +121,10 @@ export function groupStandings(tournament, index) {
     const totals = aggregate(match);
     match.sides.forEach((team, i) => {
       const entry = entries.get(team);
-      entry.points += totals[i];
-      entry.diff += totals[i] - totals[1 - i];
+      if (!match.forfeit) {
+        entry.points += totals[i];
+        entry.diff += totals[i] - totals[1 - i];
+      }
     });
   }
   return [...entries.values()].sort((a, b) => b.wins - a.wins || b.diff - a.diff || b.points - a.points || a.team - b.team);
@@ -157,7 +159,7 @@ export function advanceTournament(tournament) {
   if (tournament.format === 'double' && final.stage === 'Grand final' && final.winner === final.sides[1]) {
     tournament.final = matches.length + 1;
     matches.push({ id: tournament.final, stage: 'Final penentu', group: null, sources: [],
-      sides: final.sides.slice(), status: 'ready', legs: [] });
+      sides: final.sides.slice(), status: 'ready', legs: [], legRevision: tournament.nextLegRevision ?? 0 });
     return;
   }
   tournament.status = 'finished';
@@ -168,19 +170,36 @@ export function aggregate(match) {
   return [0, 1].map(i => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[i] ?? 0), 0));
 }
 
+export function finishTournamentMatch(tournament, match, winner) {
+  match.status = 'done';
+  match.winner = match.sides[winner];
+  match.loser = match.sides[1 - winner];
+  advanceTournament(tournament);
+}
+
 export function recordTournamentScore(tournament, match, leg, score) {
   leg.score = score;
   leg.status = 'done';
   if (match.legs.length < (tournament.teamSize === 2 ? 1 : 2) || match.legs.some(item => item.status !== 'done')) return;
   const totals = aggregate(match);
-  if (totals[0] === totals[1] && match.legs.length === 2) {
+  const result = totals[0] === totals[1] ? match.legs[2]?.score : totals;
+  if (!result) {
     match.status = 'tied';
     return;
   }
-  const result = totals[0] === totals[1] ? score : totals;
-  const winner = Number(result[1] > result[0]);
-  match.status = 'done';
-  match.winner = match.sides[winner];
-  match.loser = match.sides[1 - winner];
-  advanceTournament(tournament);
+  finishTournamentMatch(tournament, match, Number(result[1] > result[0]));
+}
+
+export function affectedFixtures(tournament, match) {
+  const ids = new Set([match.id]);
+  const affected = tournament.matches.filter(next => {
+    if (next === match) return false;
+    if ((match.stage === 'Grand final' && next.stage === 'Final penentu') || next.sources.some(source =>
+      ids.has(source.match) || (match.group !== null && source.group === match.group))) {
+      ids.add(next.id);
+      return true;
+    }
+    return false;
+  });
+  return affected;
 }

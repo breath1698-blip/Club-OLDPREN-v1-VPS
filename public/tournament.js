@@ -67,6 +67,8 @@ function setup(session, roster) {
 
 const formStart = (session, match, action, leg, className = 'stack') => '<form class="' + className +
   '" data-tournament-form="' + action + '" data-session="' + esc(session.id) + '" data-tournament="' + esc(session.tournament.id) + '"' +
+  (action === 'tournamentSetTeams' ? ' data-roster-revision="' + (session.tournament.rosterRevision ?? 0) + '"' : '') +
+  (action === 'tournamentForfeit' ? ' data-match-revision="' + esc(match.matchRevision) + '"' : '') +
   (match ? ' data-match="' + match.id + '"' : '') + (leg === undefined ? '' :
   ' data-leg="' + leg + '" data-revision="' + match.legs[leg].revision + '"') + '>';
 
@@ -91,7 +93,7 @@ function swapPlayers(session) {
   const tournament = session.tournament;
   const options = tournament.teams.map(team => '<optgroup label="' + esc(team.name) + '">' +
     team.players.map(id => {
-      const name = shortName(tournament, id);
+      const name = tournament.names[id];
       const player = tournament.playerStats?.[id];
       const gender = player?.gender === 'pria' ? '♂' : player?.gender === 'wanita' ? '♀' : '';
       const text = [name, 'WR ' + winRateText(player), player?.tier ?? '?', gender].filter(Boolean).join(' · ');
@@ -117,7 +119,7 @@ function pairing(session, match, getTeam) {
       return '<fieldset class="tournament-fields"><legend>' + esc(team.name) + '</legend>' + [0, 1].map(slot => {
         const options = team.players.map((id, j) => {
           const player = tournament.playerStats?.[id];
-          return playerOption(tournament, id, shortName(tournament, id) + ' · ' + (player?.tier ?? '?'), j === slot ? ' selected' : '');
+          return playerOption(tournament, id, tournament.names[id] + ' · ' + (player?.tier ?? '?'), j === slot ? ' selected' : '');
         }).join('');
         return playerPicker({
           id: 'pair-info-' + esc(matchKey(session, match)) + '-' + i + '-' + slot, name: 'pair' + i, label: 'Pemain ' + (slot + 1),
@@ -127,7 +129,7 @@ function pairing(session, match, getTeam) {
     }).join('') + '</div><button class="button align-start">' + (tied ? 'Simpan pasangan penentu' : 'Simpan pasangan') + '</button></form>';
 }
 
-function legCard(session, match, leg, i, editable) {
+function legCard(session, match, leg, i, editable, correctable) {
   let controls = '';
   if (editable && leg.status === 'waiting') {
     controls = formStart(session, match, 'tournamentAssign', i) +
@@ -142,6 +144,13 @@ function legCard(session, match, leg, i, editable) {
         '<input type="number" inputmode="numeric" min="0" max="999" required name="score' + index + '"></label>').join('') +
       '</div><div class="actions"><button class="button solid compact">Simpan skor</button>' +
       '<button class="button compact" value="tournamentStop" formnovalidate>Hentikan laga</button></div></form>';
+  }
+  if (correctable && !match.forfeit && leg.status === 'done') {
+    controls = '<details><summary>Koreksi skor</summary>' + formStart(session, match, 'tournamentCorrectScore', i) +
+      '<div class="score-fields">' + leg.score.map((points, side) => '<label>Skor ' +
+        esc(session.tournament.teams.find(team => team.id === match.sides[side]).name) +
+        '<input type="number" name="score' + side + '" min="0" max="999" required value="' + points + '"></label>').join('') +
+      '</div><button class="button compact">Simpan koreksi</button></form></details>';
   }
   return '<section class="match"><div class="section-head"><h4>' + (i === 2 ? 'Ganda penentu' : teamSizeOf(session.tournament) === 2 ? 'Laga ganda' : 'Ganda ' + (i + 1)) + '</h4>' +
     badge(leg.status === 'waiting' ? (leg.court ? 'Terjadwal' : 'Belum dijadwalkan') : statuses[leg.status]) + '</div>' +
@@ -159,25 +168,36 @@ function standings(tournament, getTeam) {
     '<section class="panel"><h3>Klasemen Grup ' + (index ? 'B' : 'A') + '</h3><ul class="host-list">' +
     rows.map(row => '<li><strong>' + esc(getTeam(row.team).name) + '</strong><span>' + row.wins + ' menang · Selisih ' +
       row.diff + ' · ' + row.points + ' poin</span></li>').join('') +
-    '</ul><p class="muted">Urutan berdasarkan kemenangan, selisih poin, total poin, lalu urutan undian.</p></section>').join('') + '</div>';
+    '</ul><p class="muted">Urutan: kemenangan, selisih poin, total poin, lalu urutan undian. Laga menyerah dihitung sebagai menang/kalah tanpa poin klasemen.</p></section>').join('') + '</div>';
 }
 
 const totals = match => [0, 1].map(i => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[i] ?? 0), 0));
-const sourceName = source => source.match ? (source.result === 'winner' ? 'Pemenang' : 'Tim kalah') + ' #' + source.match :
-  'Peringkat ' + (source.rank + 1) + ' Grup ' + (source.group ? 'B' : 'A');
+function sourceName(tournament, source) {
+  if ('team' in source) return tournament.teams.find(team => team.id === source.team)?.name ?? 'Bye';
+  if (!source.match) return 'Peringkat ' + (source.rank + 1) + ' Grup ' + (source.group ? 'B' : 'A');
+  const prior = tournament.matches.find(match => match.id === source.match);
+  if (prior?.status === 'bye') return tournament.teams.find(team => team.id === prior[source.result])?.name ?? 'Bye';
+  return (source.result === 'winner' ? 'Pemenang' : 'Tim kalah') + ' #' + source.match;
+}
 const matchKey = (session, match) => session.tournament.id + '-' + match.id;
 
-function fixture(session, match, getTeam, editable) {
-  const names = match.sides.length ? match.sides.map(side => side ? getTeam(side).name : 'Bye') : match.sources.map(sourceName);
+function fixture(session, match, getTeam, editable, correctable) {
+  const names = match.sides.length ? match.sides.map(side => side ? getTeam(side).name : 'Bye') : match.sources.map(source => sourceName(session.tournament, source));
   return '<article class="panel stack" id="fixture-' + esc(matchKey(session, match)) + '" tabindex="-1">' +
     '<div class="section-head"><div><p class="muted">Pertemuan #' + match.id + '</p><h3>' +
     esc(names.join(' vs ')) + '</h3></div>' + badge(matchCaption(match)) + '</div>' +
     (match.legs.some(leg => leg.score) ? '<p class="result">' + (teamSizeOf(session.tournament) === 2 ? 'Skor ' : 'Total ') + totals(match).join(' – ') +
-      (match.winner ? ' · ' + esc(getTeam(match.winner).name) + ' menang' : '') + '</p>' : '') +
+      (match.winner && !match.forfeit ? ' · ' + esc(getTeam(match.winner).name) + ' menang' : '') + '</p>' : '') +
+    (match.forfeit ? '<p>' + esc(getTeam(match.forfeit).name) + ' menyerah · ' + esc(getTeam(match.winner).name) + ' menang</p>' : '') +
+    (editable && ['ready', 'paired', 'tied'].includes(match.status) && !match.legs.some(leg => leg.status === 'active') ?
+      '<details><summary>Nyatakan tim menyerah</summary>' + formStart(session, match, 'tournamentForfeit') +
+      '<label>Tim yang menyerah<select name="forfeitTeam" required><option value="">Pilih tim</option>' +
+      match.sides.map(side => '<option value="' + side + '">' + esc(getTeam(side).name) + '</option>').join('') +
+      '</select></label><button class="button compact">Konfirmasi menyerah</button></form></details>' : '') +
     (editable && ['ready', 'tied'].includes(match.status) ? (teamSizeOf(session.tournament) === 2 ?
       formStart(session, match, 'tournamentPrepare') + '<button class="button align-start">Siapkan laga</button></form>' :
       pairing(session, match, getTeam)) : '') +
-    (match.legs.length ? '<div class="form-grid">' + match.legs.map((leg, i) => legCard(session, match, leg, i, editable)).join('') + '</div>' : '') +
+    (match.legs.length ? '<div class="form-grid">' + match.legs.map((leg, i) => legCard(session, match, leg, i, editable, correctable)).join('') + '</div>' : '') +
     '</article>';
 }
 
@@ -195,14 +215,14 @@ function bracket(session, rounds, getTeam) {
         const lineup = team ? (match.legs.length ? match.legs.slice(0, 2).map(leg => leg.teams[i]
           .map(playerId => shortName(tournament, playerId)).join(' & ')) :
           [team.players.map(playerId => shortName(tournament, playerId)).join(teamSizeOf(tournament) === 2 ? ' & ' : ' · ')]) : [];
-        const label = team?.name ?? (match.sides.length ? 'Bye' : sourceName(match.sources[i]));
+        const label = team?.name ?? (match.sides.length ? 'Bye' : sourceName(tournament, match.sources[i]));
         const source = match.sources[i];
         const from = source?.match && shown.has(source.match) ? ' data-bracket-from="' + source.match + '"' : '';
         return '<span class="bracket-side' + (team && team.id === match.winner ? ' bracket-winner' : '') + '"' + from + '>' +
           '<span class="bracket-team"><strong>' + esc(label) + '</strong>' +
           (scores ? '<b>' + scores[i] + '</b>' : '') + '</span>' +
           lineup.map(names => '<span class="bracket-names">' + esc(names) + '</span>').join('') +
-          (team && source?.match && !shown.has(source.match) ? '<small>' + esc(sourceName(source)) + '</small>' : '') + '</span>';
+          (team && source?.match && !shown.has(source.match) ? '<small>' + esc(sourceName(tournament, source)) + '</small>' : '') + '</span>';
       }).join('') + '</button></li>';
   }
   return '<div class="bracket-scroll" role="region" aria-label="Bagan pertandingan, geser untuk melihat semua babak" tabindex="0">' +
@@ -283,7 +303,7 @@ export function tournamentPage(sessions, roster, host = false) {
       stages.map(({ stage, matches }) => {
         const open = editable && matches.some(match => ['ready', 'paired', 'tied'].includes(match.status));
         return '<details class="panel"' + (open ? ' open' : '') + '><summary>' + esc(stage) + '</summary><div class="stack">' +
-          matches.map(match => fixture(session, match, getTeam, editable)).join('') + '</div></details>';
+          matches.map(match => fixture(session, match, getTeam, editable, host && !archived && !session.closed && t.status !== 'cancelled')).join('') + '</div></details>';
       }).join('') + '</div>';
   }
   return hero('Turnamen', 'Selasa', 'Pilih tim ganda atau tim empat pemain dengan skor gabungan.') +
@@ -377,7 +397,7 @@ export function bindTournament(update, sessions = []) {
       const session = sessions.find(item => item.tournament?.id === id || item.pastTournaments.some(t => t.id === id));
       const tournament = session.tournament?.id === id ? session.tournament : session.pastTournaments.find(item => item.id === id);
       if (!tournament || !['running', 'finished'].includes(tournament.status)) return;
-      const { openTournamentImage } = await import('./tournament-image.js?v=9');
+      const { openTournamentImage } = await import('./tournament-image.js?v=10');
       await openTournamentImage(tournament, session.date, formats[tournament.format], tournament.status === 'running');
     }));
   }
@@ -414,6 +434,7 @@ export function bindTournament(update, sessions = []) {
         format: fields.get('format'), playerIds: fields.getAll('player'), courts: fields.getAll('court').map(Number), teamMode: fields.get('teamMode'),
         teamSize: Number(fields.get('teamSize')),
       });
+      if (action === 'tournamentSetTeams') payload.rosterRevision = Number(form.dataset.rosterRevision);
       if (action === 'tournamentSetTeams' || payload.teamMode === 'manual') {
         const assigned = [...form.querySelectorAll('[data-person-team]:enabled')];
         const size = payload.teamSize ?? Number(form.querySelector('[data-team-editor]').dataset.teamEditor);
@@ -430,7 +451,13 @@ export function bindTournament(update, sessions = []) {
       }
       if (action === 'tournamentPairs' || action === 'tournamentTiebreak') payload.pairs = [fields.getAll('pair0'), fields.getAll('pair1')];
       if (action === 'tournamentAssign' || action === 'tournamentStart') payload.court = Number(fields.get('court'));
-      if (action === 'tournamentScore') {
+      if (action === 'tournamentForfeit') {
+        const pick = form.querySelector('[name="forfeitTeam"]').selectedOptions[0];
+        if (!pick?.value || !confirm(pick.textContent + ' menyerah? Tim lawan akan menang dan skor yang tersimpan tetap ada.')) return;
+        payload.teamId = Number(pick.value);
+        payload.matchRevision = form.dataset.matchRevision;
+      }
+      if (action === 'tournamentScore' || action === 'tournamentCorrectScore') {
         payload.score = [Number(fields.get('score0')), Number(fields.get('score1'))];
         const names = [...form.querySelectorAll('.score-fields label')].map(label => label.textContent);
         if (!confirm(names.map((name, i) => name + ' ' + payload.score[i]).join(' · ') + '\nSahkan skor ini?')) return;

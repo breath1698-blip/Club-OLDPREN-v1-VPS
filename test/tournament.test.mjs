@@ -72,6 +72,87 @@ function fixture() {
   return { club, act, open, session, playerIds };
 }
 
+test('tournament scoring releases regular queues and cancellation cannot unlock the date', () => {
+  const { act, open, session, playerIds } = fixture();
+  open({ teamSize: 2, playerIds: playerIds.slice(0, 4) });
+  const t = session.tournament, match = t.matches[0];
+  const keys = { tournamentId: t.id, matchId: match.id };
+  act('tournamentPrepare', keys);
+  const rollbackMatch = { court: 3, status: 'active', teams: [playerIds.slice(4, 6), playerIds.slice(6, 8)] };
+  session.matches.push(rollbackMatch);
+  assert.throws(() => act('tournamentStart', { ...keys, court: 3, legIndex: 0, revision: 0 }), /masih dipakai/);
+  rollbackMatch.status = 'cancelled';
+  act('tournamentStart', { ...keys, court: 3, legIndex: 0, revision: 0 });
+  act('createMatch', { court: 1, teams: [[playerIds[0], playerIds[4]], playerIds.slice(5, 7)] });
+  const regular = session.matches.at(-1);
+  act('tournamentScore', { ...keys, legIndex: 0, revision: 1, score: [21, 19] });
+  assert.equal(regular.status, 'active');
+  const beforeScore = fixture();
+  beforeScore.open({ teamSize: 2, playerIds: beforeScore.playerIds.slice(0, 4) });
+  const queued = beforeScore.session.tournament;
+  const queuedKeys = { tournamentId: queued.id, matchId: queued.matches[0].id };
+  beforeScore.act('tournamentPrepare', queuedKeys);
+  beforeScore.act('tournamentStart', { ...queuedKeys, court: 3, legIndex: 0, revision: 0 });
+  beforeScore.act('tournamentCancel', queuedKeys);
+  assert.equal(beforeScore.session.tournament, undefined);
+  assert.throws(() => beforeScore.act('rescheduleSession', { date: '2026-12-15' }), /Tanggal terkunci setelah turnamen/);
+});
+
+test('score correction updates unplayed fixtures, keeps an audit, and refuses to change a started bracket', () => {
+  const { act, open, session, playerIds, club } = fixture();
+  open({ teamSize: 2, playerIds: playerIds.slice(0, 8) });
+  const t = session.tournament, [first, second, final] = t.matches;
+  const play = match => {
+    const keys = { tournamentId: t.id, matchId: match.id };
+    act('tournamentPrepare', keys);
+    act('tournamentStart', { ...keys, legIndex: 0, revision: 0, court: 3 });
+    act('tournamentScore', { ...keys, legIndex: 0, revision: 1, score: [21, 19] });
+  };
+  play(first);
+  play(second);
+  const finalKeys = { tournamentId: t.id, matchId: final.id };
+  act('tournamentPrepare', finalKeys);
+  act('tournamentAssign', { ...finalKeys, legIndex: 0, revision: 0, court: 3 });
+  const correct = { tournamentId: t.id, matchId: first.id, legIndex: 0, revision: 2, score: [19, 21] };
+  act('tournamentCorrectScore', correct);
+  assert.equal(final.sides[0], first.sides[1]);
+  assert.deepEqual(final.legs, []);
+  assert.equal(first.legs[0].audit[0].host, 'host-utama');
+  assert.equal(clubView(club, now).sessions[0].tournament.matches[0].legs[0].audit, undefined);
+  act('tournamentPrepare', finalKeys);
+  assert.throws(() => act('tournamentStart', { ...finalKeys, legIndex: 0, revision: 1, court: 3 }), /sudah berubah/);
+  act('tournamentStart', { ...finalKeys, legIndex: 0, revision: final.legs[0].revision, court: 3 });
+  assert.throws(() => act('tournamentCorrectScore', { ...correct, revision: 3, score: [21, 19] }), /Laga lanjutan sudah dimulai/);
+});
+
+test('a forfeit releases a partial fixture without rewriting the scores already played', () => {
+  const { act, open, session, club } = fixture();
+  open();
+  const t = session.tournament, match = t.matches[0];
+  const keys = { tournamentId: t.id, matchId: match.id };
+  act('tournamentPairs', { ...keys, pairs: t.teams.map(team => team.players.slice(0, 2)) });
+  act('tournamentStart', { ...keys, legIndex: 0, revision: 0, court: 3 });
+  const forfeit = { ...keys, teamId: match.sides[0], matchRevision: '0:1,0' };
+  assert.throws(() => act('tournamentForfeit', forfeit), /masih berjalan/);
+  act('tournamentScore', { ...keys, legIndex: 0, revision: 1, score: [21, 10] });
+  assert.throws(() => act('tournamentForfeit', forfeit), /sudah berubah/);
+  const { matchRevision } = clubView(club, now, true).sessions[0].tournament.matches[0];
+  act('tournamentForfeit', { ...forfeit, matchRevision });
+  assert.deepEqual(match.legs[0].score, [21, 10]);
+  assert.equal(match.legs[1].status, 'cancelled');
+  assert.equal(t.status, 'finished');
+  assert.equal(t.winner, match.sides[1]);
+});
+
+test('a player swap invalidates an open manual lineup editor', () => {
+  const { act, open, session } = fixture();
+  open();
+  const t = session.tournament, [a, b] = t.teams;
+  const teamAssignments = t.teams.map(team => [...team.players]);
+  act('tournamentSwapPlayers', { tournamentId: t.id, players: [a, b].map(team => ({ teamId: team.id, playerId: team.players[0] })) });
+  assert.throws(() => act('tournamentSetTeams', { tournamentId: t.id, rosterRevision: 0, teamAssignments }), /Susunan tim sudah berubah/);
+});
+
 test('host roles share a tournament and score 21–10 plus 5–21 as 26–31 without taking regular courts', () => {
   const { club, act, open, session, playerIds } = fixture();
   const regularTeams = [playerIds.slice(0, 2), playerIds.slice(2, 4)];
@@ -178,7 +259,7 @@ test('host bisa memilih susunan manual dan ukuran tim, lalu mengedit sebelum lag
   assert.deepEqual(session.tournament.teams.map(team => team.players), groups);
   const changed = [[players[0], players[2]], [players[1], players[3]]];
   const original = session.tournament.id;
-  act('tournamentSetTeams', { tournamentId: original, teamAssignments: changed }, 'host-kedua');
+  act('tournamentSetTeams', { tournamentId: original, rosterRevision: 0, teamAssignments: changed }, 'host-kedua');
   const t = session.tournament;
   assert.deepEqual(t.teams.map(team => team.players), changed);
   assert.notEqual(t.id, original);
