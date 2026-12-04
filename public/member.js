@@ -15,6 +15,7 @@ export async function member(path) {
       (choices.length ? '<form class="signup-form" id="signup"><label>Nama lo<input type="search" name="nama" ' +
         'placeholder="Ketik nama atau panggilan" autocomplete="off" maxlength="160"></label>' +
         '<div class="signup-results"><p id="signup-search-status" class="muted" role="status"></p>' +
+        '<button type="button" class="button compact signup-tab-results" aria-pressed="false" hidden>Pilih dengan Tab</button>' +
         '<ul class="signup-matches" aria-label="Hasil pencarian nama" tabindex="-1" hidden></ul></div>' +
         '<button type="submit" class="button solid" disabled>Daftar main</button></form>' :
         empty(data.players.length ? 'Semua nama di roster sudah terdaftar.' : 'Host belum mengisi roster pemain.')) +
@@ -29,6 +30,20 @@ export async function member(path) {
     const submit = form.querySelector('button[type="submit"]');
     const results = form.querySelector('.signup-matches');
     const status = form.querySelector('#signup-search-status');
+    const tabResults = form.querySelector('.signup-tab-results');
+    function setTabMode(enabled) {
+      tabResults.setAttribute('aria-pressed', String(enabled));
+      results.querySelectorAll('button').forEach(button => { button.tabIndex = enabled ? 0 : -1; });
+    }
+    function closeMatches() {
+      setTabMode(false);
+      tabResults.hidden = results.hidden = true;
+      status.textContent = '';
+    }
+    tabResults.addEventListener('click', () => setTabMode(tabResults.getAttribute('aria-pressed') !== 'true'));
+    form.addEventListener('focusout', event => {
+      if (!form.contains(event.relatedTarget)) closeMatches();
+    });
     const searchKey = value => value.normalize('NFC').trim().toLocaleLowerCase('id').replace(/\s+/g, ' ');
     const names = choices.map(player => ({ player, key: searchKey(player.display) }));
     let selectedId;
@@ -38,9 +53,10 @@ export async function member(path) {
       const matches = names.filter(({ key }) => key.includes(query));
       results.innerHTML = matches.map(({ player }) => '<li><button type="button" tabindex="-1" data-signup-player="' +
         esc(player.id) + '">' + esc(player.display) + '</button></li>').join('');
-      results.hidden = matches.length === 0;
+      results.hidden = tabResults.hidden = matches.length === 0;
+      setTabMode(false);
       status.textContent = matches.length ? matches.length + (query ? ' nama cocok.' : ' nama tersedia.') +
-        ' Gunakan tombol panah untuk menelusuri atau Tab untuk lanjut.' : 'Nama tidak ditemukan.';
+        ' Gunakan tombol panah atau aktifkan Pilih dengan Tab.' : 'Nama tidak ditemukan.';
     }
 
     function browseRoster() {
@@ -59,8 +75,7 @@ export async function member(path) {
       if (event.key === 'Escape' && !results.hidden) {
         event.preventDefault();
         search.focus({ preventScroll: true });
-        results.hidden = true;
-        status.textContent = '';
+        closeMatches();
       }
     }, { capture: true });
     form.addEventListener('keydown', event => {
@@ -92,10 +107,9 @@ export async function member(path) {
       if (!player) return;
       search.value = player.display;
       selectedId = player.id;
-      results.hidden = true;
-      status.textContent = '';
       submit.disabled = false;
       submit.focus();
+      closeMatches();
     });
     bindForm('signup', async () => {
       if (!selectedId) return;
