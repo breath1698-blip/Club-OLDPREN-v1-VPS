@@ -123,6 +123,20 @@ nav a:not([aria-current]):hover { background: var(--background); }
 .board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(225px, 292px); gap: 18px; align-items: start; }
 .panel, .ranking, .match.review { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
 .panel { padding: clamp(15px, 2.5vw, 24px); }
+.page-brief { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.page-brief h1 { font-size: clamp(1.25rem, 4vw, 1.7rem); }
+.page-brief .muted { margin-top: 4px; }
+.tournament-first { display: grid; gap: 12px; }
+.tournament-list .host-list { margin-top: 6px; }
+.tournament-list .button.compact, .tournament-lookup .button.compact { min-height: 44px; }
+.tournament-lookup .host-list li { align-items: start; }
+.tournament-lookup input { font-size: 1rem; }
+.tournament-bracket .muted { margin: 0; }
+@media (max-width: 660px) {
+  .page-brief { padding: 12px; }
+  .tournament-lookup .host-list li { flex-wrap: wrap; }
+  .tournament-lookup .host-list li > div:first-child { flex: 1 1 180px; }
+}
 .mvp-winners { list-style: none; margin: 0; padding: 0; }
 .mvp-winners li { border-top: 1px solid var(--line); padding: 10px 0; font-size: 1.08rem; font-weight: 750; overflow-wrap: anywhere; }
 .tier-search { margin-bottom: 10px; }
@@ -230,7 +244,6 @@ select { max-width: 100%; }
 .tournament-swap-picker span { position: absolute; inset: 0 29px 0 10px; display: block; align-content: center; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tournament-swap-picker::after { content: ''; position: absolute; inset-inline-end: 12px; inset-block-start: 16px; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
 .tournament-swap-grid .tournament-slot-details { flex-wrap: wrap; gap: 3px 5px; font-size: .76rem; min-height: 21px; }
-.tournament-live .host-list { margin-top: 6px; }
 .tournament-meta { display: grid; gap: 5px; margin: 0; }
 .tournament-meta > div { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: baseline; gap: 8px; }
 .tournament-meta dd { font-size: .85rem; overflow-wrap: anywhere; }

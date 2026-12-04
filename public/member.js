@@ -1,5 +1,5 @@
 import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, winRateText } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=27';
+import { tournamentPage, bindTournament } from './tournament.js?v=28';
 
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const winRate = player => player.games ? winRateText(player) : '<span aria-label="Belum ada hasil resmi">–</span>';
@@ -9,6 +9,7 @@ export async function member(path) {
   let data = await api(endpoint);
   let selectedTier = 'all';
   let tierQuery = '';
+  const tournamentSearch = { id: null, query: '' };
   let dismissSignup;
   let signupPending = false;
   let signupDraft;
@@ -181,10 +182,12 @@ export async function member(path) {
       const rows = players.map(player => {
         const record = player.wins + '–' + player.losses;
         const rate = winRate(player);
-        const calibration = tierCaption(player);
+        const calibrating = player.calibration !== null && player.calibration < (player.calibrationTarget ?? 5);
+        const calibration = calibrating ? tierCaption(player) : '';
         return '<tr data-rank-name="' + esc(player.display) + '"><td>' + (player.rank ?? '–') + '</td><th scope="row"><button class="player-link" data-player="' + esc(player.id) + '">' + esc(player.display) +
-          '</button><div class="mobile rank-details"><span>M–K ' + record + '</span><span>Win Rate ' + rate + '</span><small>' + calibration + '</small></div>' +
-          '</th><td>' + tierBadge(player.tier) + '</td><td class="desktop">' + calibration +
+          '</button><div class="mobile rank-details"><span>M–K ' + record + '</span><span>Win Rate ' + rate + '</span>' +
+          (calibrating ? '<small>' + calibration + '</small>' : '') + '</div>' +
+          '</th><td>' + tierBadge(player.tier) + '</td><td class="desktop">' + (calibration || '–') +
           '</td><td class="desktop numeric">' + record + '</td><td class="desktop numeric">' + rate + '</td></tr>';
       }).join('');
       return '<tbody>' + heading + rows + '</tbody>';
@@ -296,7 +299,7 @@ export async function member(path) {
       tab === 'turnamen' ? tournamentPage(data.sessions, data.players) :
         tab === 'riwayat' ? history() : tab === 'mvp' ? monthlyMvp() : standings();
     layout('<div class="member-' + tab + '">' + body + '</div>', memberNav(tab), path);
-    if (tab === 'turnamen') bindTournament();
+    if (tab === 'turnamen') bindTournament(undefined, data.sessions, tournamentSearch);
     const search = root.querySelector('#tier-search');
     if (search) {
       const groups = [...root.querySelectorAll('.ranking tbody')];
@@ -337,11 +340,11 @@ export async function member(path) {
   render();
   addEventListener('hashchange', render);
   setInterval(async () => {
-    if (signupPending || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus, #tier-search:focus')) return;
+    if (signupPending || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus, #tier-search:focus, #tournament-search:focus')) return;
     try {
       const previous = data;
       const updated = await api(endpoint);
-      if (!signupPending && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus, #tier-search:focus')) {
+      if (!signupPending && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus, #tier-search:focus, #tournament-search:focus')) {
         data = updated;
         render();
       }
