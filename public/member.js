@@ -9,7 +9,10 @@ export async function member(path) {
   let data = await api(endpoint);
   let selectedTier = 'all';
   let dismissSignup;
-  document.addEventListener('pointerdown', event => dismissSignup?.(event.target));
+  let signupPending = false;
+  let signupDraft;
+  // Dismiss after activation so collapsing in-flow results cannot move the click target.
+  document.addEventListener('click', event => dismissSignup?.(event.target));
 
   function signup(choices) {
     const listed = data.players.filter(player => data.signup.playerIds.includes(player.id)).sort((a, b) => a.display.localeCompare(b.display, 'id'));
@@ -19,7 +22,7 @@ export async function member(path) {
         '<div class="signup-results"><p id="signup-search-status" class="muted" role="status"></p>' +
         '<button type="button" class="button compact signup-tab-results" aria-pressed="false" hidden>Pilih dengan Tab</button>' +
         '<ul class="signup-matches" aria-label="Hasil pencarian nama" tabindex="-1" hidden></ul></div>' +
-        '<button type="submit" class="button solid" disabled>Daftar main</button></form>' :
+        '<button type="submit" class="button solid" aria-describedby="signup-search-status" disabled>Daftar main</button></form>' :
         empty(data.players.length ? 'Semua nama di roster sudah terdaftar.' : 'Host belum mengisi roster pemain.')) +
       (listed.length ? '<ul class="name-list">' + listed.map(player => '<li>' + esc(player.display) + '</li>').join('') + '</ul>' : '<p class="muted">Belum ada yang daftar.</p>') +
       '</section>';
@@ -44,16 +47,21 @@ export async function member(path) {
       status.textContent = '';
     }
     tabResults.addEventListener('click', () => setTabMode(tabResults.getAttribute('aria-pressed') !== 'true'));
-    form.addEventListener('focusout', event => {
-      // A pointer click may blur the search without focusing the button before click fires.
-      if (event.relatedTarget && !form.contains(event.relatedTarget)) closeMatches();
-    });
     dismissSignup = target => {
-      if (!results.hidden && !form.contains(target)) closeMatches();
+      if (!selectedId && !form.contains(target)) closeMatches();
     };
-    const searchKey = value => value.normalize('NFC').trim().toLocaleLowerCase('id').replace(/\s+/g, ' ');
+    // Fold final sigma too: lowercasing names and queries separately is contextual.
+    const searchKey = value => value.normalize('NFC').trim().toLocaleLowerCase('id').replaceAll('ς', 'σ').replace(/\s+/g, ' ');
     const names = choices.map(player => ({ player, key: searchKey(player.display) }));
     let selectedId;
+    if (signupDraft?.date !== date) signupDraft = { date, query: '' };
+    search.value = signupDraft.query;
+    const restored = choices.find(player => player.id === signupDraft.selectedId);
+    if (restored) selectPlayer(restored);
+    else if (signupDraft.selectedId) {
+      search.value = '';
+      signupDraft = { date, query: '' };
+    }
 
     function showMatches() {
       const query = searchKey(search.value);
@@ -61,7 +69,7 @@ export async function member(path) {
       results.innerHTML = matches.map(({ player }) => '<li><button type="button" tabindex="-1" data-signup-player="' +
         esc(player.id) + '">' + esc(player.display) + '</button></li>').join('');
       results.hidden = tabResults.hidden = matches.length === 0;
-      setTabMode(false);
+      setTabMode(tabResults.getAttribute('aria-pressed') === 'true');
       status.textContent = matches.length ? matches.length + (query ? ' nama cocok.' : ' nama tersedia.') +
         ' Gunakan tombol panah atau aktifkan Pilih dengan Tab.' : 'Nama tidak ditemukan.';
     }
@@ -73,20 +81,23 @@ export async function member(path) {
     search.addEventListener('click', browseRoster);
     search.addEventListener('input', () => {
       selectedId = undefined;
+      signupDraft = { date, query: search.value };
       submit.disabled = true;
       showMatches();
     });
+    const composing = event => event.isComposing || event.keyCode === 229;
     form.addEventListener('keydown', event => {
-      if (event.isComposing) return;
+      if (composing(event)) return;
       if (event.key === 'Enter' && event.repeat) event.preventDefault();
-      if (event.key === 'Escape' && !results.hidden) {
+      if (event.key === 'Escape' && !selectedId && status.textContent) {
         event.preventDefault();
         search.focus({ preventScroll: true });
         closeMatches();
       }
     }, { capture: true });
     form.addEventListener('keydown', event => {
-      if (event.defaultPrevented || event.isComposing || selectedId ||
+      if (event.defaultPrevented || composing(event) || selectedId ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           !['ArrowDown', 'ArrowUp'].includes(event.key) ||
           (event.target !== search && !results.contains(event.target))) return;
       if (results.hidden) showMatches();
@@ -99,7 +110,7 @@ export async function member(path) {
       (buttons[next] ?? search).focus();
     });
     search.addEventListener('keydown', event => {
-      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || selectedId) return;
+      if (event.defaultPrevented || event.key !== 'Enter' || composing(event) || selectedId) return;
       if (results.hidden) {
         event.preventDefault();
         showMatches();
@@ -111,21 +122,34 @@ export async function member(path) {
     results.addEventListener('click', event => {
       const id = event.target.closest('button')?.dataset.signupPlayer;
       const player = choices.find(item => item.id === id);
-      if (!player) return;
+      if (player) selectPlayer(player, true);
+    });
+    function selectPlayer(player, focus = false) {
       search.value = player.display;
       selectedId = player.id;
+      signupDraft = { date, query: player.display, selectedId };
       submit.disabled = false;
-      submit.focus();
       closeMatches();
-    });
+      status.textContent = 'Nama dipilih: ' + player.display;
+      if (focus) submit.focus();
+    }
     bindForm('signup', async () => {
-      if (!selectedId) return;
+      if (!selectedId || signupPending) return;
+      signupPending = true;
       search.readOnly = true;
       try {
         data = await api(endpoint + '/signup', { date, playerId: selectedId });
+      } catch (error) {
+        if (error.status === 409) {
+          data = await api(endpoint);
+          render();
+        }
+        throw error;
       } finally {
+        signupPending = false;
         search.readOnly = false;
       }
+      signupDraft = undefined;
       render();
       feedback('Nama sudah masuk daftar main.');
     });
@@ -289,10 +313,11 @@ export async function member(path) {
   render();
   addEventListener('hashchange', render);
   setInterval(async () => {
-    if (document.hidden || document.querySelector('dialog') || root.querySelector('form :focus')) return;
+    if (signupPending || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus')) return;
     try {
+      const previous = data;
       const updated = await api(endpoint);
-      if (JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus')) {
+      if (!signupPending && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus')) {
         data = updated;
         render();
       }
