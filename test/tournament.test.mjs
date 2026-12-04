@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyHost, clubView, newClub } from '../domain.mjs';
+import { applyHost, clubView, newClub, suggestOptions } from '../domain.mjs';
 import { balancedTeams, buildTournament, namedTeams, recordTournamentScore } from '../tournament.mjs';
 
 const now = new Date('2026-12-08T10:00:00Z');
@@ -71,6 +71,54 @@ function fixture() {
   const open = (fields = {}) => act('tournamentOpen', { format: 'single', playerIds: playerIds.slice(0, 8), courts: [3, 4], ...fields });
   return { club, act, open, session, playerIds };
 }
+
+test('a scheduled tournament takes priority over automatic and manual regular starts', () => {
+  const { act, open, session, club, playerIds } = fixture();
+  const [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] = playerIds;
+  open({ teamSize: 2, playerIds: [a, b, c, d] });
+  const tournament = session.tournament;
+  const match = tournament.matches[0];
+  const keys = { tournamentId: tournament.id, matchId: match.id, legIndex: 0, court: 3 };
+  const legAction = action => act(action, { ...keys, revision: match.legs[0].revision }, 'host-kedua');
+  act('tournamentPrepare', keys);
+  const enqueue = (court, teams) => {
+    act('createMatch', { court, teams });
+    return session.matches.at(-1);
+  };
+  const active = enqueue(1, [[a, e], [f, g]]);
+  const start = (match, fields) => act('startMatch', { matchId: match.id, revision: match.revision, ...fields });
+  start(active);
+  const held = enqueue(1, [[a, h], [i, j]]);
+  const free = enqueue(1, [[k, l], [m, n]]);
+  legAction('tournamentAssign');
+
+  assert.throws(() => legAction('tournamentStart'), /bebas dari laga lain/);
+  assert.deepEqual(new Set(clubView(club, now, true).sessions[0].scheduledTournamentPlayerIds), new Set([a, b, c, d]));
+  assert.throws(() => suggestOptions(club, session, [b, null, null, null], undefined, true), /tidak bisa masuk susunan otomatis/);
+  assert.throws(() => enqueue(2, [[b, c], [d, o]]), /dijadwalkan untuk turnamen/);
+  act('finishMatch', { matchId: active.id });
+  assert.equal(held.status, 'queued');
+  assert.throws(() => start(held), /dijadwalkan untuk turnamen/);
+  assert.throws(() => act('moveQueuedMatch', { matchId: held.id, revision: held.revision, court: 2, start: true }),
+    /dijadwalkan untuk turnamen/);
+  start(free, { skipBlocked: true });
+  assert.equal(free.status, 'active');
+
+  legAction('tournamentUnassign');
+  assert.deepEqual(clubView(club, now, true).sessions[0].scheduledTournamentPlayerIds, []);
+  assert.ok(suggestOptions(club, session, [b, null, null, null], undefined, true).length);
+  legAction('tournamentAssign');
+  legAction('tournamentStart');
+  assert.equal(match.legs[0].status, 'active');
+  assert.throws(() => suggestOptions(club, session, [b, null, null, null], undefined, true), /tidak bisa masuk susunan otomatis/);
+  const proposals = suggestOptions(club, session, [null, null, null, null], undefined, true);
+  assert.ok(proposals.length && proposals.flat(2).every(id => ![a, b, c, d].includes(id)));
+  assert.throws(() => act('moveQueuedMatch', { matchId: held.id, revision: held.revision, court: 2, start: true }),
+    /sedang main/);
+  act('tournamentScore', { ...keys, revision: match.legs[0].revision, score: [21, 15] });
+  act('moveQueuedMatch', { matchId: held.id, revision: held.revision, court: 2, start: true });
+  assert.equal(held.status, 'active');
+});
 
 test('tournament scoring releases regular queues and cancellation cannot unlock the date', () => {
   const { act, open, session, playerIds } = fixture();

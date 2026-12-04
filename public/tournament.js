@@ -140,7 +140,8 @@ function legCard(session, match, leg, i, editable, correctable) {
       '<label>Lapangan<select name="court">' + session.tournament.courts.map(court =>
         '<option value="' + court + '"' + (leg.court === court ? ' selected' : '') + '>Lapangan ' + court + '</option>').join('') +
       '</select></label><div class="actions"><button class="button compact" value="tournamentAssign">Jadwalkan</button>' +
-      '<button class="button solid compact" value="tournamentStart"' + (waitingForFirst ? ' disabled' : '') + '>Mulai</button></div></form>';
+      '<button class="button solid compact" value="tournamentStart"' + (waitingForFirst ? ' disabled' : '') + '>Mulai</button>' +
+      (leg.court ? '<button class="button compact" value="tournamentUnassign">Lepas jadwal</button>' : '') + '</div></form>';
   }
   if (editable && leg.status === 'active') {
     controls = formStart(session, match, 'tournamentScore', i) + '<div class="score-fields">' +
@@ -161,7 +162,8 @@ function legCard(session, match, leg, i, editable, correctable) {
     (relay && i === 1 && leg.status !== 'done' && leg.status !== 'cancelled' ? '<p class="muted">' +
       (carry ? 'Mulai dari ' + carry.join('–') + '. Target 42. Kalau 41–41, lanjut sampai unggul 2 poin.' : 'Menunggu skor Ganda 1.') + '</p>' : '') +
     (i === 2 && leg.status !== 'done' ? '<p class="muted">Mulai 0–0. Tim pertama unggul 2 poin menang.</p>' : '') +
-    (leg.court ? '<p class="muted">Lapangan ' + leg.court + '</p>' : '') +
+    (leg.court ? '<p class="muted">Lapangan ' + leg.court +
+      (editable && leg.status === 'waiting' ? ' · Pemain diprioritaskan untuk turnamen' : '') + '</p>' : '') +
     '<div class="tournament-versus">' + leg.teams.map((team, index) => '<div class="tournament-pair">' +
       '<strong>' + esc(session.tournament.teams.find(item => item.id === match.sides[index]).name) + '</strong>' +
       team.map(id => teamPlayer(session.tournament, id, true)).join('') + '</div>').join('<b>vs</b>') + '</div>' +
