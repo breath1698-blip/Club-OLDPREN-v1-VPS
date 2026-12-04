@@ -8,6 +8,8 @@ export async function member(path) {
   const endpoint = '/api/club/' + path.split('/')[2];
   let data = await api(endpoint);
   let selectedTier = 'all';
+  let dismissSignup;
+  document.addEventListener('pointerdown', event => dismissSignup?.(event.target));
 
   function signup(choices) {
     const listed = data.players.filter(player => data.signup.playerIds.includes(player.id)).sort((a, b) => a.display.localeCompare(b.display, 'id'));
@@ -25,6 +27,7 @@ export async function member(path) {
 
   function bindSignup(choices, date) {
     const form = root.querySelector('#signup');
+    dismissSignup = undefined;
     if (!form) return;
     const search = form.elements.nama;
     const submit = form.querySelector('button[type="submit"]');
@@ -42,8 +45,12 @@ export async function member(path) {
     }
     tabResults.addEventListener('click', () => setTabMode(tabResults.getAttribute('aria-pressed') !== 'true'));
     form.addEventListener('focusout', event => {
-      if (!form.contains(event.relatedTarget)) closeMatches();
+      // A pointer click may blur the search without focusing the button before click fires.
+      if (event.relatedTarget && !form.contains(event.relatedTarget)) closeMatches();
     });
+    dismissSignup = target => {
+      if (!results.hidden && !form.contains(target)) closeMatches();
+    };
     const searchKey = value => value.normalize('NFC').trim().toLocaleLowerCase('id').replace(/\s+/g, ' ');
     const names = choices.map(player => ({ player, key: searchKey(player.display) }));
     let selectedId;
