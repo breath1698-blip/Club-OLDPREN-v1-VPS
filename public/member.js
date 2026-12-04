@@ -15,7 +15,7 @@ export async function member(path) {
       (choices.length ? '<form class="signup-form" id="signup"><label>Nama lo<input type="search" name="nama" ' +
         'placeholder="Ketik nama atau panggilan" autocomplete="off" maxlength="160"></label>' +
         '<div class="signup-results"><p id="signup-search-status" class="muted" role="status"></p>' +
-        '<ul class="signup-matches" aria-label="Hasil pencarian nama" hidden></ul></div>' +
+        '<ul class="signup-matches" aria-label="Hasil pencarian nama" tabindex="-1" hidden></ul></div>' +
         '<button type="submit" class="button solid" disabled>Daftar main</button></form>' :
         empty(data.players.length ? 'Semua nama di roster sudah terdaftar.' : 'Host belum mengisi roster pemain.')) +
       (listed.length ? '<ul class="name-list">' + listed.map(player => '<li>' + esc(player.display) + '</li>').join('') + '</ul>' : '<p class="muted">Belum ada yang daftar.</p>') +
@@ -36,10 +36,11 @@ export async function member(path) {
     function showMatches() {
       const query = searchKey(search.value);
       const matches = names.filter(({ key }) => key.includes(query));
-      results.innerHTML = matches.map(({ player }) => '<li><button type="button" data-signup-player="' +
+      results.innerHTML = matches.map(({ player }) => '<li><button type="button" tabindex="-1" data-signup-player="' +
         esc(player.id) + '">' + esc(player.display) + '</button></li>').join('');
       results.hidden = matches.length === 0;
-      status.textContent = matches.length ? matches.length + (query ? ' nama cocok.' : ' nama tersedia.') + ' Pilih nama lo.' : 'Nama tidak ditemukan.';
+      status.textContent = matches.length ? matches.length + (query ? ' nama cocok.' : ' nama tersedia.') +
+        ' Gunakan tombol panah untuk menelusuri atau Tab untuk lanjut.' : 'Nama tidak ditemukan.';
     }
 
     function browseRoster() {
@@ -62,6 +63,19 @@ export async function member(path) {
         status.textContent = '';
       }
     }, { capture: true });
+    form.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.isComposing || selectedId ||
+          !['ArrowDown', 'ArrowUp'].includes(event.key) ||
+          (event.target !== search && !results.contains(event.target))) return;
+      if (results.hidden) showMatches();
+      if (results.hidden) return;
+      event.preventDefault();
+      const buttons = Array.from(results.querySelectorAll('button'));
+      const current = buttons.indexOf(event.target);
+      const next = event.key === 'ArrowDown' ? Math.min(current + 1, buttons.length - 1)
+        : current < 0 ? buttons.length - 1 : current - 1;
+      (buttons[next] ?? search).focus();
+    });
     search.addEventListener('keydown', event => {
       if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || selectedId) return;
       if (results.hidden) {
