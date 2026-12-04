@@ -1,5 +1,5 @@
 import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, winRateText } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=28';
+import { tournamentPage, bindTournament } from './tournament.js?v=29';
 
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const winRate = player => player.games ? winRateText(player) : '<span aria-label="Belum ada hasil resmi">–</span>';
@@ -9,7 +9,7 @@ export async function member(path) {
   let data = await api(endpoint);
   let selectedTier = 'all';
   let tierQuery = '';
-  const tournamentSearch = { id: null, query: '' };
+  const tournamentSearch = { id: null, query: '', composing: false };
   let dismissSignup;
   let signupPending = false;
   let signupDraft;
@@ -298,8 +298,18 @@ export async function member(path) {
       (current ? courts(current) : '<section class="panel"><h2>Lapangan</h2>' + empty('Host belum membuka sesi.') + '</section>') + '</div>' :
       tab === 'turnamen' ? tournamentPage(data.sessions, data.players) :
         tab === 'riwayat' ? history() : tab === 'mvp' ? monthlyMvp() : standings();
+    const focused = document.activeElement;
+    const keepSearchFocus = focused?.id === 'tournament-search' && tournamentSearch.id === current?.tournament?.id;
+    const selection = keepSearchFocus ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     layout('<div class="member-' + tab + '">' + body + '</div>', memberNav(tab), path);
-    if (tab === 'turnamen') bindTournament(undefined, data.sessions, tournamentSearch);
+    if (tab === 'turnamen') {
+      bindTournament(undefined, data.sessions, tournamentSearch, data.players);
+      const search = root.querySelector('#tournament-search');
+      if (search && selection) {
+        search.focus({ preventScroll: true });
+        search.setSelectionRange(...selection);
+      }
+    }
     const search = root.querySelector('#tier-search');
     if (search) {
       const groups = [...root.querySelectorAll('.ranking tbody')];
@@ -340,11 +350,11 @@ export async function member(path) {
   render();
   addEventListener('hashchange', render);
   setInterval(async () => {
-    if (signupPending || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus, #tier-search:focus, #tournament-search:focus')) return;
+    if (signupPending || tournamentSearch.composing || document.hidden || document.querySelector('dialog') || root.querySelector('form :focus, #tier-search:focus, [data-tournament-results] :focus')) return;
     try {
       const previous = data;
       const updated = await api(endpoint);
-      if (!signupPending && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus, #tier-search:focus, #tournament-search:focus')) {
+      if (!signupPending && !tournamentSearch.composing && data === previous && JSON.stringify(updated) !== JSON.stringify(data) && !document.querySelector('dialog') && !root.querySelector('form :focus, #tier-search:focus, [data-tournament-results] :focus')) {
         data = updated;
         render();
       }

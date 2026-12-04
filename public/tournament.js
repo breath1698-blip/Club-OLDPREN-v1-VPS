@@ -190,22 +190,31 @@ function sourceName(tournament, source) {
 const matchKey = (session, match) => session.tournament.id + '-' + match.id;
 
 const openFixture = match => ['ready', 'paired', 'tied'].includes(match.status);
-const legPriority = leg => leg?.status === 'active' ? 0 : leg?.court ? 1 : 2;
+const waitsForFirst = (tournament, match, index) => tournament.scoring === 'relay' && index === 1 && !match.legs[0]?.score;
+const legPriority = ({ leg, blocked }) => leg?.status === 'active' ? 0 : blocked ? 3 : leg?.court ? 1 : 2;
 
 function tournamentQueue(session) {
   const matchups = session.tournament.matches.filter(openFixture);
   const live = matchups.flatMap(match => match.legs.flatMap((leg, i) =>
     leg.status === 'active' ? [{ match, leg, i }] : []));
-  const next = matchups.filter(match => !match.legs.some(leg => leg.status === 'active')).map(match => {
-    const waiting = match.legs.filter(leg => leg.status === 'waiting');
-    return { match, leg: waiting.find(leg => leg.court) ?? waiting[0] };
-  }).sort((a, b) => legPriority(a.leg) - legPriority(b.leg)).slice(0, 3);
+  const playing = new Set([...live.map(({ leg }) => leg.teams), ...session.matches.filter(match => match.status === 'active').map(match => match.teams)]
+    .flat(2).map(player => player.id ?? player));
+  const occupied = new Set([...live.map(({ leg }) => leg.court), ...session.matches.filter(match => match.status === 'active').map(match => match.court)]);
+  const freeCourt = session.tournament.courts.some(court => session.activeCourts.includes(court) && !occupied.has(court));
+  const locksTeams = match => match.legs.some(leg => ['active', 'done'].includes(leg.status));
+  const next = matchups.flatMap(match => {
+    const teamBusy = matchups.some(other => other !== match && locksTeams(other) && other.sides.some(id => match.sides.includes(id)));
+    const waiting = match.legs.flatMap((leg, i) => leg.status === 'waiting' && !waitsForFirst(session.tournament, match, i)
+      ? [{ match, leg, blocked: teamBusy || !freeCourt || leg.teams.flat().some(id => playing.has(id) || session.attendance[id]?.status !== 'ready') }]
+      : []);
+    return waiting.length || !['ready', 'tied'].includes(match.status) ? waiting : [{ match, blocked: teamBusy }];
+  }).sort((a, b) => legPriority(a) - legPriority(b)).slice(0, 3);
   const teamNameById = new Map(session.tournament.teams.map(team => [team.id, team.name]));
   function list(title, rows) {
     return '<section class="panel tournament-list"><h2>' + title + '</h2>' +
-      (rows.length ? '<ul class="host-list">' + rows.map(({ match, leg, i }) => '<li><div><strong>' +
+      (rows.length ? '<ul class="host-list">' + rows.map(({ match, leg, i, blocked }) => '<li><div><strong>' +
         esc(match.sides.map(id => teamNameById.get(id)).join(' vs ')) + '</strong><small>' +
-        (leg?.court ? 'Lapangan ' + leg.court : 'Lapangan belum ditentukan') + '</small></div>' +
+        (leg?.court ? 'Lapangan ' + leg.court : 'Lapangan belum ditentukan') + (blocked ? ' · Belum bisa mulai' : '') + '</small></div>' +
         '<button type="button" class="button compact' + (i === undefined ? '' : ' solid') +
         '" data-fixture="' + esc(matchKey(session, match)) + '"' + (i === undefined ? '' : ' data-score-leg="' + i + '"') +
         '>' + (i === undefined ? 'Buka laga' : 'Isi skor') + '</button></li>').join('') + '</ul>' : empty('Belum ada laga yang siap.')) +
@@ -214,26 +223,29 @@ function tournamentQueue(session) {
   return '<div class="tournament-first">' + (live.length ? list('Laga berlangsung', live) : '') + list('Laga berikutnya', next) + '</div>';
 }
 
-function playerLookup(session, query) {
+const searchKey = value => value.normalize('NFC').trim().toLocaleLowerCase('id').replaceAll('ς', 'σ').replace(/\s+/g, ' ');
+
+function playerLookup(session, query, players) {
   const t = session.tournament;
   const roster = new Map(t.teams.map(team => [team.id, team]));
   const matches = t.matches.filter(openFixture);
-  const results = t.teams.flatMap(team => team.players.filter(id => [t.names[id], shortName(t, id)]
-    .some(name => name?.toLocaleLowerCase('id').includes(query))).map(id => {
+  const results = t.teams.flatMap(team => team.players.filter(id => [t.names[id], shortName(t, id), players.get(id)?.display]
+    .some(name => name && searchKey(name).includes(query))).map(id => {
     const sideMatches = matches.filter(match => match.sides.includes(team.id));
     const next = sideMatches.flatMap(match => {
-      const leg = match.legs.find(leg => leg.status === 'active' && leg.teams.flat().includes(id)) ??
-        match.legs.find(leg => leg.status === 'waiting' && leg.teams.flat().includes(id));
-      return leg || !match.legs.length || match.status === 'tied' ? [{ match, leg }] : [];
-    }).sort((a, b) => legPriority(a.leg) - legPriority(b.leg))[0];
+      const legs = match.legs.flatMap((leg, i) => ['active', 'waiting'].includes(leg.status) && leg.teams.flat().includes(id)
+        ? [{ match, leg, blocked: waitsForFirst(t, match, i) }] : []);
+      return legs.length || match.legs.length && match.status !== 'tied' ? legs : [{ match }];
+    }).sort((a, b) => legPriority(a) - legPriority(b))[0];
     const side = next?.match.sides.indexOf(team.id);
     const partners = (next?.leg?.teams[side] ?? team.players).filter(player => player !== id);
     const opponent = next && roster.get(next.match.sides[1 - side]);
-    return '<li><div><strong>' + esc(t.names[id] || shortName(t, id)) + ' · ' + esc(team.name) + '</strong>' +
+    return '<li><div><strong>' + esc(players.get(id)?.display ?? t.names[id] ?? shortName(t, id)) + ' · ' + esc(team.name) + '</strong>' +
       '<small>' + (next?.leg || teamSizeOf(t) === 2 ? 'Pasangan' : 'Rekan setim') + ' · ' +
       esc(partners.map(player => shortName(t, player)).join(' & ')) + '</small>' +
       (opponent ? '<small>' + (next.leg?.status === 'active' ? 'Sedang main vs ' : 'Lawan berikutnya · ') + esc(opponent.name) +
-        (next.leg?.court ? ' · Lapangan ' + next.leg.court : ' · Lapangan belum ditentukan') + '</small>' : '<small>' +
+        (next.leg?.court ? ' · Lapangan ' + next.leg.court : ' · Lapangan belum ditentukan') +
+        (next.blocked ? ' · Menunggu skor Ganda 1' : '') + '</small>' : '<small>' +
         (t.status === 'finished' ? 'Turnamen selesai' : 'Belum ada lawan terjadwal') + '</small>') +
       '</div>' + (next ? '<button type="button" class="button compact" data-fixture="' + esc(matchKey(session, next.match)) +
         '">Lihat laga</button>' : '') + '</li>';
@@ -346,7 +358,7 @@ export function tournamentPage(sessions, roster, host = false) {
         '<button class="button compact">Acak ulang tim</button></form>' : '') + formStart(session, null, 'tournamentCancel') +
         '<button class="button compact">' + (t.status === 'running' ? 'Batalkan &amp; reset' : 'Reset turnamen') + '</button></form></div>' : '');
     return '<div class="stack">' + title + (editable ? tournamentQueue(session) : '') + lookup +
-      '<details class="panel"><summary>' + (canReset ? 'Kelola turnamen' : 'Info turnamen') + '</summary>' + management + '</details>' +
+      '<details class="panel"' + (canReset ? ' data-tournament-management="' + esc(t.id) + '"' : '') + '><summary>' + (canReset ? 'Kelola turnamen' : 'Info turnamen') + '</summary>' + management + '</details>' +
       (host && t.status === 'cancelled' ? formStart(session, null, 'tournamentDeleteCancelled') +
         '<button class="button compact align-start">Hapus turnamen dibatalkan</button></form>' : '') +
       (editable ? swapPlayers(session) : '') + (canEditTeams ? '<details class="panel"><summary>Atur tim manual</summary>' +
@@ -429,7 +441,7 @@ function bindTeamEditor(form) {
   updateRoster();
 }
 
-export function bindTournament(update, sessions = [], searchState) {
+export function bindTournament(update, sessions = [], searchState, roster = []) {
   bracketObserver?.disconnect();
   bracketObserver = new ResizeObserver(entries => {
     const rounds = new Set(entries.map(entry => entry.target.closest('.bracket-rounds')));
@@ -448,7 +460,7 @@ export function bindTournament(update, sessions = [], searchState) {
     }
     const score = control.dataset.scoreLeg;
     const scoreForm = score === undefined ? null : fixture.querySelector('form[data-tournament-form="tournamentScore"][data-leg="' + score + '"]');
-    (scoreForm ?? fixture).scrollIntoView({ block: 'center' });
+    (scoreForm ?? fixture).scrollIntoView({ block: scoreForm ? 'center' : 'start' });
     (scoreForm?.querySelector('[name="score0"]') ?? fixture).focus({ preventScroll: true });
   }
   for (const card of root.querySelectorAll('[data-fixture]')) card.addEventListener('click', () => openFixtureCard(card));
@@ -457,12 +469,15 @@ export function bindTournament(update, sessions = [], searchState) {
   if (search && searchState && current && hasTournament(current)) {
     const results = root.querySelector('[data-tournament-results]');
     if (searchState.id !== current.tournament.id) Object.assign(searchState, { id: current.tournament.id, query: '' });
+    const players = new Map(roster.map(player => [player.id, player]));
     search.value = searchState.query;
     function showResults() {
       searchState.query = search.value;
-      const query = search.value.trim().toLocaleLowerCase('id');
-      results.innerHTML = query ? playerLookup(current, query) : '';
+      const query = searchKey(search.value);
+      results.innerHTML = query ? playerLookup(current, query, players) : '';
     }
+    search.addEventListener('compositionstart', () => { searchState.composing = true; });
+    for (const event of ['compositionend', 'blur']) search.addEventListener(event, () => { searchState.composing = false; });
     search.addEventListener('input', showResults);
     results.addEventListener('click', event => {
       const control = event.target.closest('[data-fixture]');

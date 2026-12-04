@@ -383,7 +383,7 @@ legend { padding-inline: 4px; font-weight: 800; }
   #attendance-panel select { min-height: 42px; font-size: .81rem; }
   #attendance-panel .attendance-person .muted { display: block; }
   #attendance-panel .attendance-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tournament-pair-form > .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .tournament-pair-form > .form-grid, [id^="fixture-"] > .form-grid { grid-template-columns: minmax(0, 1fr); }
   .tournament-slot-details { min-height: 21px; }
   .bracket-rounds { grid-auto-columns: 208px; min-width: 0; gap: 24px; }
   .score-fields input { min-height: 56px; font-size: 1.6rem; }

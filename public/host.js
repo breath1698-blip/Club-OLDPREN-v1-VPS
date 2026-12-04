@@ -1,5 +1,5 @@
 import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=28';
+import { tournamentPage, bindTournament } from './tournament.js?v=29';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
@@ -195,11 +195,12 @@ export async function host() {
 
   function sessionPage(session) {
     const dateField = sessionDateField(data.sessionDate);
-    return (session ? '' : hero('Operasional', 'Selasa', '')) + '<div class="stack">' +
+    const title = session ? '<header class="panel page-brief"><div><h1>Sesi Selasa</h1><p class="muted">' + esc(dateText(session.date)) + '</p></div>' +
+      '<div class="actions">' + (session.canReschedule ? button('Ubah tanggal', 'type="button" id="reschedule-session"', 'button compact') : '') +
+      actionButton('Tutup sesi', { action: 'closeSession', sessionId: session.id }, 'button compact') + '</div></header>' : '';
+    return (session ? '' : hero('Operasional', 'Selasa', '')) + '<div class="stack">' + title +
       '<div class="host-frame"><div class="stack">' +
-      (session ? '<header class="panel page-brief"><div><h1>Sesi Selasa</h1><p class="muted">' + esc(dateText(session.date)) + '</p></div>' +
-        '<div class="actions">' + (session.canReschedule ? button('Ubah tanggal', 'type="button" id="reschedule-session"', 'button compact') : '') +
-        actionButton('Tutup sesi', { action: 'closeSession', sessionId: session.id }, 'button compact') + '</div></header>' + attendance(session) + courts(session) :
+      (session ? attendance(session) + courts(session) :
         '<form class="panel stack" id="open-session"><h2>Buka sesi</h2><div class="form-grid session-fields">' + dateField +
         field('courts', 'Jumlah lapangan', 'type="number" min="1" max="20" placeholder="Otomatis"') +
         '</div><p class="muted">Kalau jumlah lapangan kosong, saran dihitung dari daftar main untuk tanggal itu.</p><button class="button solid align-start">Buka sesi</button></form>') +
@@ -459,11 +460,16 @@ export async function host() {
       attendanceFilter = 'all';
       selectedAttendance.clear();
     }
+    const openManagement = root.querySelector('[data-tournament-management][open]')?.dataset.tournamentManagement;
     const content = selected === 'turnamen' ? tournamentPage(data.sessions, data.players, true) :
       selected === 'akun' ? accountPage() : selected === 'roster' ? roster() : selected === 'skor' ? scores() : sessionPage(session);
     layout(content, '<div class="host-nav">' + nav([...tabs, ['tierlist', 'Tierlist', '/?tab=tierlist']], selected) +
       '</div>', '/host', button('Keluar', 'type="button" id="logout"', 'button compact'));
-    if (selected === 'turnamen') bindTournament(update, data.sessions);
+    if (selected === 'turnamen') {
+      const management = root.querySelector('[data-tournament-management]');
+      if (management && management.dataset.tournamentManagement === openManagement) management.open = true;
+      bindTournament(update, data.sessions);
+    }
     root.querySelector('#attendance-panel')?.addEventListener('toggle', event => { attendanceOpen = event.currentTarget.open; });
     const attendanceSearch = root.querySelector('[name="search-attendance"]');
     if (attendanceSearch) {
