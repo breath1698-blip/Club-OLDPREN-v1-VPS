@@ -1,5 +1,5 @@
 import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, winRateText } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=24';
+import { tournamentPage, bindTournament } from './tournament.js?v=25';
 
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const winRate = player => player.games ? winRateText(player) : '<span aria-label="Belum ada hasil resmi">–</span>';

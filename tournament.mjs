@@ -118,7 +118,7 @@ export function groupStandings(tournament, index) {
   for (const match of tournament.matches) {
     if (match.group !== index || match.status !== 'done') continue;
     entries.get(match.winner).wins++;
-    const totals = aggregate(match);
+    const totals = aggregate(tournament, match);
     match.sides.forEach((team, i) => {
       const entry = entries.get(team);
       if (!match.forfeit) {
@@ -166,7 +166,8 @@ export function advanceTournament(tournament) {
   tournament.winner = final.winner;
 }
 
-export function aggregate(match) {
+export function aggregate(tournament, match) {
+  if (tournament.scoring === 'relay') return match.legs[1]?.score ?? match.legs[0]?.score ?? [0, 0];
   return [0, 1].map(i => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[i] ?? 0), 0));
 }
 
@@ -181,7 +182,7 @@ export function recordTournamentScore(tournament, match, leg, score) {
   leg.score = score;
   leg.status = 'done';
   if (match.legs.length < (tournament.teamSize === 2 ? 1 : 2) || match.legs.some(item => item.status !== 'done')) return;
-  const totals = aggregate(match);
+  const totals = aggregate(tournament, match);
   const result = totals[0] === totals[1] ? match.legs[2]?.score : totals;
   if (!result) {
     match.status = 'tied';

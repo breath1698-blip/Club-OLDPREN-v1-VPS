@@ -1,5 +1,5 @@
 import { dateText, feedback, popup, root, run } from './ui.js?v=18';
-import { renderBracketPoster } from './tournament-bracket-poster.js?v=7';
+import { renderBracketPoster } from './tournament-bracket-poster.js?v=8';
 
 export async function openTournamentImage(tournament, date, format, schedule) {
   await document.fonts.ready;
