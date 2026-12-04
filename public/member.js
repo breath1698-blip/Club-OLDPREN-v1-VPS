@@ -35,23 +35,36 @@ export async function member(path) {
 
     function showMatches() {
       const query = searchKey(search.value);
-      const matches = query ? names.filter(({ key }) => key.includes(query)) : [];
+      const matches = names.filter(({ key }) => key.includes(query));
       results.innerHTML = matches.map(({ player }) => '<li><button type="button" data-signup-player="' +
         esc(player.id) + '">' + esc(player.display) + '</button></li>').join('');
       results.hidden = matches.length === 0;
-      status.textContent = query ? (matches.length ? matches.length + ' nama cocok. Pilih nama lo.' : 'Nama tidak ditemukan.') : '';
+      status.textContent = matches.length ? matches.length + (query ? ' nama cocok.' : ' nama tersedia.') + ' Pilih nama lo.' : 'Nama tidak ditemukan.';
     }
 
+    function browseRoster() {
+      if (!selectedId && results.hidden && !searchKey(search.value)) showMatches();
+    }
+    search.addEventListener('focus', browseRoster);
+    search.addEventListener('click', browseRoster);
     search.addEventListener('input', () => {
       selectedId = undefined;
       submit.disabled = true;
       showMatches();
     });
     form.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && event.repeat && !event.isComposing) event.preventDefault();
+      if (event.isComposing) return;
+      if (event.key === 'Enter' && event.repeat) event.preventDefault();
+      if (event.key === 'Escape' && !results.hidden) {
+        event.preventDefault();
+        search.focus({ preventScroll: true });
+        results.hidden = true;
+        status.textContent = '';
+      }
     }, { capture: true });
     search.addEventListener('keydown', event => {
-      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || results.hidden || results.childElementCount !== 1) return;
+      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || results.hidden ||
+          !searchKey(search.value) || results.childElementCount !== 1) return;
       event.preventDefault();
       results.querySelector('button').click();
     });
