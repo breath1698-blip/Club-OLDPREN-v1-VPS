@@ -36,10 +36,10 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
   const ctx = canvas.getContext('2d');
   ctx.scale(scale, scale);
   const short = id => tournament.playerStats?.[id]?.shortName ?? tournament.names[id];
-  const score = (match, side) => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[side] ?? 0), 0);
+  const score = (match, side) => match.totalScore?.[side] ?? match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[side] ?? 0), 0);
   const lineups = (match, side) => match.legs.slice(0, schedule ? 3 : 2).map(leg =>
     (schedule && leg.court ? 'Lap. ' + leg.court + ': ' : '') + leg.teams[side].map(short).join(' & ') +
-    (!schedule && match.legs.length > 1 && leg.score ? ' (' + leg.score[side] + ')' : '')).join(' / ');
+    (!schedule && tournament.scoring !== 'relay' && match.legs.length > 1 && leg.score ? ' (' + leg.score[side] + ')' : '')).join(' / ');
   const winner = byId.get(tournament.winner);
   const final = matches.find(match => match.id === tournament.final) ?? matches.find(match => match.stage === 'Grand final');
   const semifinalIds = matches.filter(match => match.stage === 'Semifinal').map(match => match.id);
@@ -110,7 +110,7 @@ export function renderBracketPoster(tournament, date, format, logo, schedule = f
       rect(x + 6, topY, cardWidth - 12, 34, won ? '#304738' : '#223a49');
       text(slotName(id, match.sources[index]) + (incoming[index] ? ' · ' + incoming[index] : ''),
         x + 12, topY + 12, 12, won ? accent : ink, cardWidth - 46);
-      if (!schedule && match.legs.length) text(String(score(match, index)), x + cardWidth - 12, topY + 21, 17, ink, 38, 'right');
+      if (!schedule && match.legs.some(leg => leg.score)) text(String(score(match, index)), x + cardWidth - 12, topY + 21, 17, ink, 38, 'right');
       const names = displayNames(match, index);
       if (names) text(names, x + 12, topY + 27, 10, muted, cardWidth - 49);
     });

@@ -1,5 +1,5 @@
 import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=24';
+import { tournamentPage, bindTournament } from './tournament.js?v=27';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
@@ -37,6 +37,7 @@ const emptyCourts = session => session.activeCourts.filter(court =>
 function queueBlockers(session, match, playing) {
   return match.teams.flat().flatMap(player => {
     if (playing.has(player.id)) return [player.display + ' masih main di Lapangan ' + playing.get(player.id)];
+    if (session.scheduledTournamentPlayerIds?.includes(player.id)) return [player.display + ' terjadwal di turnamen'];
     return session.attendance[player.id]?.status === 'ready' ? [] : [player.display + ' belum siap'];
   });
 }
@@ -333,7 +334,8 @@ export async function host() {
     const taken = new Set(session.matches.filter(match => match !== queuedMatch && match.status === 'queued').flatMap(match => match.teams.flat().map(player => player.id)));
     const playing = activePlayerCourts(session);
     const choices = data.players.filter(player => !player.archived && !taken.has(player.id) &&
-      (session.attendance[player.id]?.status === 'ready' || current.includes(player.id)));
+      (current.includes(player.id) || (session.attendance[player.id]?.status === 'ready' &&
+        !session.scheduledTournamentPlayerIds?.includes(player.id))));
     if (choices.length < 4) {
       feedback('Butuh empat pemain siap yang belum terjadwal.', true);
       return;
@@ -361,7 +363,8 @@ export async function host() {
           available.map(player => '<option value="' + esc(player.id) + '">' + esc(player.display) +
             ' · ' + player.tier + ' · ' + (played.get(player.id) ?? 0) + 'x main' +
             (playing.has(player.id) ? ' · Main di Lap. ' + playing.get(player.id) :
-              session.attendance[player.id]?.status === 'ready' ? '' : ' · Belum siap') + '</option>').join('');
+              session.scheduledTournamentPlayerIds?.includes(player.id) ? ' · Terjadwal di turnamen' :
+                session.attendance[player.id]?.status === 'ready' ? '' : ' · Belum siap') + '</option>').join('');
         control.value = chosen;
       });
     }
@@ -395,10 +398,17 @@ export async function host() {
         if (requested !== generation || !dialog.open) return;
         options = suggestion.alternatives;
       }
+      const lineup = options[next].flat();
+      if (lineup.some(id => !choices.some(player => player.id === id))) {
+        data = await api(endpoint);
+        dialog.close();
+        render();
+        throw new Error('Daftar pemain siap sudah berubah. Buka Susun laga lagi.');
+      }
       search.value = '';
       for (const control of selectors) control.value = '';
       refreshOptions();
-      options[next].flat().forEach((playerId, index) => { selectors[index].value = playerId; });
+      lineup.forEach((playerId, index) => { selectors[index].value = playerId; });
       indicator.textContent = options.length === 1 ? 'Hanya satu susunan sesuai giliran, keseimbangan, dan pilihan manual.' : `Pilihan ${next + 1} dari ${options.length}`;
       next = (next + 1) % options.length;
       refreshOptions();

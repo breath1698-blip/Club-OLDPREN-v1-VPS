@@ -113,7 +113,8 @@ function pairing(session, match, getTeam) {
   const tournament = session.tournament;
   return formStart(session, match, tied ? 'tournamentTiebreak' : 'tournamentPairs', undefined, 'stack tournament-pair-form') +
     '<p class="muted">' + (tied ? 'Pilih masing-masing satu pasangan. Mulai dari 0–0 dan berhenti begitu satu tim unggul 2 poin.' :
-      'Pilih dua pemain dari tiap tim untuk Ganda 1. Dua pemain lainnya otomatis masuk Ganda 2.') + '</p>' +
+      'Pilih dua pemain dari tiap tim untuk Ganda 1. Dua pemain lainnya otomatis masuk Ganda 2.' +
+      (tournament.scoring === 'relay' ? ' Ganda 1 sampai 21 poin. Ganda 2 melanjutkan skor sampai 42 poin.' : '')) + '</p>' +
     '<div class="form-grid">' + match.sides.map((side, i) => {
       const team = getTeam(side);
       return '<fieldset class="tournament-fields"><legend>' + esc(team.name) + '</legend>' + [0, 1].map(slot => {
@@ -130,32 +131,39 @@ function pairing(session, match, getTeam) {
 }
 
 function legCard(session, match, leg, i, editable, correctable) {
+  const relay = session.tournament.scoring === 'relay';
+  const carry = relay && i === 1 ? match.legs[0].score : null;
+  const waitingForFirst = relay && i === 1 && !carry;
   let controls = '';
   if (editable && leg.status === 'waiting') {
     controls = formStart(session, match, 'tournamentAssign', i) +
       '<label>Lapangan<select name="court">' + session.tournament.courts.map(court =>
         '<option value="' + court + '"' + (leg.court === court ? ' selected' : '') + '>Lapangan ' + court + '</option>').join('') +
       '</select></label><div class="actions"><button class="button compact" value="tournamentAssign">Jadwalkan</button>' +
-      '<button class="button solid compact" value="tournamentStart">Mulai</button></div></form>';
+      '<button class="button solid compact" value="tournamentStart"' + (waitingForFirst ? ' disabled' : '') + '>Mulai</button>' +
+      (leg.court ? '<button class="button compact" value="tournamentUnassign">Lepas jadwal</button>' : '') + '</div></form>';
   }
   if (editable && leg.status === 'active') {
     controls = formStart(session, match, 'tournamentScore', i) + '<div class="score-fields">' +
-      match.sides.map((side, index) => '<label>Skor ' + esc(session.tournament.teams.find(team => team.id === side).name) +
-        '<input type="number" inputmode="numeric" min="0" max="999" required name="score' + index + '"></label>').join('') +
+      match.sides.map((side, index) => '<label>' + (carry ? 'Skor total ' : 'Skor ') + esc(session.tournament.teams.find(team => team.id === side).name) +
+        '<input type="number" inputmode="numeric" min="' + (carry?.[index] ?? 0) + '" max="' + (relay && i === 0 ? 21 : 999) + '" required name="score' + index + '"></label>').join('') +
       '</div><div class="actions"><button class="button solid compact">Simpan skor</button>' +
       '<button class="button compact" value="tournamentStop" formnovalidate>Hentikan laga</button></div></form>';
   }
-  if (correctable && !match.forfeit && leg.status === 'done') {
+  if (correctable && !match.forfeit && leg.status === 'done' && !(relay && i === 0 && match.legs[1]?.status === 'active')) {
     controls = '<details><summary>Koreksi skor</summary>' + formStart(session, match, 'tournamentCorrectScore', i) +
-      '<div class="score-fields">' + leg.score.map((points, side) => '<label>Skor ' +
+      '<div class="score-fields">' + leg.score.map((points, side) => '<label>' + (carry ? 'Skor total ' : 'Skor ') +
         esc(session.tournament.teams.find(team => team.id === match.sides[side]).name) +
-        '<input type="number" name="score' + side + '" min="0" max="999" required value="' + points + '"></label>').join('') +
+        '<input type="number" name="score' + side + '" min="' + (carry?.[side] ?? 0) + '" max="' + (relay && i === 0 ? 21 : 999) + '" required value="' + points + '"></label>').join('') +
       '</div><button class="button compact">Simpan koreksi</button></form></details>';
   }
   return '<section class="match"><div class="section-head"><h4>' + (i === 2 ? 'Ganda penentu' : teamSizeOf(session.tournament) === 2 ? 'Laga ganda' : 'Ganda ' + (i + 1)) + '</h4>' +
     badge(leg.status === 'waiting' ? (leg.court ? 'Terjadwal' : 'Belum dijadwalkan') : statuses[leg.status]) + '</div>' +
+    (relay && i === 1 && leg.status !== 'done' && leg.status !== 'cancelled' ? '<p class="muted">' +
+      (carry ? 'Mulai dari ' + carry.join('–') + '. Target 42. Kalau 41–41, lanjut sampai unggul 2 poin.' : 'Menunggu skor Ganda 1.') + '</p>' : '') +
     (i === 2 && leg.status !== 'done' ? '<p class="muted">Mulai 0–0. Tim pertama unggul 2 poin menang.</p>' : '') +
-    (leg.court ? '<p class="muted">Lapangan ' + leg.court + '</p>' : '') +
+    (leg.court ? '<p class="muted">Lapangan ' + leg.court +
+      (editable && leg.status === 'waiting' ? ' · Pemain diprioritaskan untuk turnamen' : '') + '</p>' : '') +
     '<div class="tournament-versus">' + leg.teams.map((team, index) => '<div class="tournament-pair">' +
       '<strong>' + esc(session.tournament.teams.find(item => item.id === match.sides[index]).name) + '</strong>' +
       team.map(id => teamPlayer(session.tournament, id, true)).join('') + '</div>').join('<b>vs</b>') + '</div>' +
@@ -171,7 +179,7 @@ function standings(tournament, getTeam) {
     '</ul><p class="muted">Urutan: kemenangan, selisih poin, total poin, lalu urutan undian. Laga menyerah dihitung sebagai menang/kalah tanpa poin klasemen.</p></section>').join('') + '</div>';
 }
 
-const totals = match => [0, 1].map(i => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[i] ?? 0), 0));
+const totals = match => match.totalScore ?? [0, 1].map(i => match.legs.slice(0, 2).reduce((sum, leg) => sum + (leg.score?.[i] ?? 0), 0));
 function sourceName(tournament, source) {
   if ('team' in source) return tournament.teams.find(team => team.id === source.team)?.name ?? 'Bye';
   if (!source.match) return 'Peringkat ' + (source.rank + 1) + ' Grup ' + (source.group ? 'B' : 'A');
@@ -275,7 +283,7 @@ export function tournamentPage(sessions, roster, host = false) {
       esc(dateText(session.date)) + '</p></div>' + badge(t.status === 'finished' ? 'Juara ' + getTeam(t.winner).name :
         t.status === 'cancelled' ? 'Dibatalkan' : 'Berlangsung') + '</div>' +
       '<dl class="tournament-meta"><div><dt>Tim</dt><dd>' + teamSizeOf(t) + ' pemain · ' +
-      (teamSizeOf(t) === 2 ? 'Satu laga ganda' : 'Dua laga ganda, skor dijumlah') + '</dd></div>' +
+      (teamSizeOf(t) === 2 ? 'Satu laga ganda' : t.scoring === 'relay' ? 'Dua laga ganda, skor estafet' : 'Dua laga ganda, skor dijumlah') + '</dd></div>' +
       '<div><dt>Turnamen</dt><dd>Lapangan ' + t.courts.join(', ') + '</dd></div>' +
       (t.status === 'running' ? '<div><dt>Reguler</dt><dd>Lapangan ' +
         session.activeCourts.filter(court => !t.courts.includes(court)).join(', ') + '</dd></div>' : '') + '</dl>' +
@@ -397,7 +405,7 @@ export function bindTournament(update, sessions = []) {
       const session = sessions.find(item => item.tournament?.id === id || item.pastTournaments.some(t => t.id === id));
       const tournament = session.tournament?.id === id ? session.tournament : session.pastTournaments.find(item => item.id === id);
       if (!tournament || !['running', 'finished'].includes(tournament.status)) return;
-      const { openTournamentImage } = await import('./tournament-image.js?v=10');
+      const { openTournamentImage } = await import('./tournament-image.js?v=12');
       await openTournamentImage(tournament, session.date, formats[tournament.format], tournament.status === 'running');
     }));
   }
