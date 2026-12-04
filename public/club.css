@@ -146,6 +146,15 @@ dd { margin: 0; font-weight: 750; }
 form.inline { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
 form.inline label { flex: 1 1 165px; }
 .signup-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.signup-form > .button { grid-column: 2; grid-row: 1; }
+.signup-form input { font-size: 1rem; }
+.signup-results { grid-column: 1 / -1; }
+.signup-results > p:empty { margin: 0; }
+.signup-tab-results[hidden] { display: none; }
+.signup-results:has(> p:empty):has(> ul[hidden]) { position: absolute; }
+.signup-matches { list-style: none; padding: 4px; margin: 0; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.signup-matches button { width: 100%; min-height: 42px; border: 0; border-radius: 4px; padding: 7px 9px; background: var(--paper); color: var(--dark); text-align: left; overflow-wrap: anywhere; }
+.signup-matches button:hover, .signup-matches button:focus-visible { background: var(--background); }
 .signup-panel > .muted { margin-top: 12px; }
 label { display: grid; gap: 4px; font-weight: 650; font-size: .86rem; }
 input, select { width: 100%; min-height: 42px; border: 1px solid #b6c0c6; border-radius: 6px; background: var(--paper); color: var(--dark); padding: 8px 10px; min-width: 0; }
@@ -269,6 +278,7 @@ legend { padding-inline: 4px; font-weight: 800; }
   .ranking tr:not(.tier-group) > :first-child:not([colspan]) { width: 30px; text-align: center; }
   .ranking tr > :nth-child(3) { width: 54px; text-align: center; }
   .signup-form { grid-template-columns: minmax(0, 1fr); }
+  .signup-form > .button { grid-column: auto; grid-row: auto; }
   th, td { padding: 8px 7px; }
   .host-list li { gap: 5px; }
   .host-list .actions { gap: 4px; }
