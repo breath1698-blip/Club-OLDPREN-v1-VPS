@@ -43,7 +43,7 @@ export async function member(path) {
     }
 
     function browseRoster() {
-      if (!selectedId && results.hidden && !searchKey(search.value)) showMatches();
+      if (!selectedId && results.hidden) showMatches();
     }
     search.addEventListener('focus', browseRoster);
     search.addEventListener('click', browseRoster);
@@ -63,10 +63,14 @@ export async function member(path) {
       }
     }, { capture: true });
     search.addEventListener('keydown', event => {
-      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || results.hidden ||
-          !searchKey(search.value) || results.childElementCount !== 1) return;
-      event.preventDefault();
-      results.querySelector('button').click();
+      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || selectedId) return;
+      if (results.hidden) {
+        event.preventDefault();
+        showMatches();
+      } else if (searchKey(search.value) && results.childElementCount === 1) {
+        event.preventDefault();
+        results.querySelector('button').click();
+      }
     });
     results.addEventListener('click', event => {
       const id = event.target.closest('button')?.dataset.signupPlayer;
