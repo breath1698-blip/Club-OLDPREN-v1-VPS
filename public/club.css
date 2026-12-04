@@ -149,7 +149,8 @@ form.inline label { flex: 1 1 165px; }
 .signup-form > .button { grid-column: 2; grid-row: 1; }
 .signup-form input { font-size: 1rem; }
 .signup-results { grid-column: 1 / -1; }
-.signup-results:has(> p:empty):has(> ul[hidden]) { display: none; }
+.signup-results > p:empty { margin: 0; }
+.signup-results:has(> p:empty):has(> ul[hidden]) { position: absolute; }
 .signup-matches { list-style: none; padding: 4px; margin: 0; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 .signup-matches button { width: 100%; min-height: 42px; border: 0; border-radius: 4px; padding: 7px 9px; background: var(--paper); color: var(--dark); text-align: left; overflow-wrap: anywhere; }
 .signup-matches button:hover, .signup-matches button:focus-visible { background: var(--background); }

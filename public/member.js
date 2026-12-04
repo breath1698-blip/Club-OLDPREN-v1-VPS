@@ -29,7 +29,7 @@ export async function member(path) {
     const submit = form.querySelector('button[type="submit"]');
     const results = form.querySelector('.signup-matches');
     const status = form.querySelector('#signup-search-status');
-    const searchKey = value => value.trim().toLocaleLowerCase('id').replace(/\s+/g, ' ');
+    const searchKey = value => value.normalize('NFC').trim().toLocaleLowerCase('id').replace(/\s+/g, ' ');
     const names = choices.map(player => ({ player, key: searchKey(player.display) }));
     let selectedId;
 
@@ -47,8 +47,11 @@ export async function member(path) {
       submit.disabled = true;
       showMatches();
     });
+    form.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.repeat && !event.isComposing) event.preventDefault();
+    }, { capture: true });
     search.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing || results.hidden || results.childElementCount !== 1) return;
+      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || results.hidden || results.childElementCount !== 1) return;
       event.preventDefault();
       results.querySelector('button').click();
     });
