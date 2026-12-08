@@ -1,5 +1,5 @@
 import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=29';
+import { tournamentPage, bindTournament } from './tournament.js?v=31';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
@@ -7,13 +7,7 @@ const attendanceLabels = { absent: 'Belum datang', ready: 'Siap main', rest: 'Is
 const actionButton = (label, payload, style = 'button') =>
   button(label, 'type="button" data-action="' + esc(JSON.stringify(payload)) + '"', style);
 const needsScore = match => ['finished', 'unscored'].includes(match.status) && !match.score && !match.scoreDeleted;
-function sessionGames(session) {
-  const counts = new Map();
-  for (const match of session.matches.filter(match => ['finished', 'unscored'].includes(match.status))) {
-    for (const player of match.teams.flat()) counts.set(player.id, (counts.get(player.id) ?? 0) + 1);
-  }
-  return counts;
-}
+const sessionGames = session => session.playerGameCounts ?? {};
 
 function tierField(player, initial) {
   const calibrating = player && player.calibration !== null && player.calibration < player.calibrationTarget;
@@ -100,7 +94,7 @@ export async function host() {
         const status = session.attendance[player.id]?.status || 'absent';
         return '<li data-attendance-name="' + esc(player.display) + '" data-attendance-status="' + status + '"><div class="attendance-person"><label class="attendance-check">' +
           '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
-          '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played.get(player.id) ?? 0) + 'x main</span></div></div>' +
+          '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played[player.id] ?? 0) + 'x main</span></div></div>' +
           tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
           '"' + (status === 'ready' ? ' class="attendance-ready"' : '') + '>' + statusOption(status) + '</select></label></li>';
       }).join('') + '</ul></div>' : '').join('');
@@ -119,9 +113,10 @@ export async function host() {
     const common = { sessionId: session.id, matchId: match.id, revision: match.revision };
     const confirmed = match.confirmedReplacements ?? [];
     const held = confirmed.length > 0;
-    const requests = (match.replacementRequests ?? []).map(id => match.teams.flat().find(player => player.id === id)).filter(Boolean);
+    const paused = queuePosition > 0 && session.regularPaused;
+    const requests = paused ? [] : (match.replacementRequests ?? []).map(id => match.teams.flat().find(player => player.id === id)).filter(Boolean);
     return '<section class="match"><div class="section-head">' + badge(queuePosition ? 'Antrean ' + queuePosition : matchStatus[match.status]) +
-      (blockers.length ? badge('Menunggu pemain') : '') + '</div>' + teams(match, { withTier: true, nicknames }) +
+      (paused ? badge('Dijeda') : blockers.length ? badge('Menunggu pemain') : '') + '</div>' + teams(match, { withTier: true, nicknames }) +
       (blockers.length ? '<p class="muted">' + esc(blockers.join(' · ')) + '</p>' : '') +
       requests.map(player => '<div class="actions"><span>' + esc(player.display) + ' minta pengganti</span>' +
         (confirmed.includes(player.id) ? badge('Dikonfirmasi host') :
@@ -129,10 +124,10 @@ export async function host() {
         actionButton('Abaikan permintaan', { ...common, action: 'dismissReplacement', playerId: player.id }, 'button compact') + '</div>').join('') +
       '<div class="actions">' +
       (match.status === 'active' ? actionButton('Selesaikan laga', { ...common, action: 'finishMatch' }, 'button solid compact') :
-        startAllowed && !blockers.length ? actionButton(held ? 'Tetap mulai tanpa pengganti' : queuePosition > 1 ? 'Mulai laga ini dulu' : 'Mulai laga',
+        !paused && startAllowed && !blockers.length ? actionButton(held ? 'Tetap mulai tanpa pengganti' : queuePosition > 1 ? 'Mulai laga ini dulu' : 'Mulai laga',
           { ...common, action: 'startMatch', skipBlocked: queuePosition > 1, startWithReplacement: held }, 'button solid compact') : '') +
-      (queuePosition ? button('Ganti pemain', 'type="button" data-edit-queue="' + esc(match.id) + '"', 'button compact') : '') +
-      (queuePosition && match.confirmedReplacements && emptyCourts(session).length ? button('Pindah lapangan', 'type="button" data-move-queue="' + esc(match.id) + '"', 'button compact') : '') +
+      (queuePosition && !paused ? button('Ganti pemain', 'type="button" data-edit-queue="' + esc(match.id) + '"', 'button compact') : '') +
+      (queuePosition && !paused && match.confirmedReplacements && emptyCourts(session).length ? button('Pindah lapangan', 'type="button" data-move-queue="' + esc(match.id) + '"', 'button compact') : '') +
       actionButton('Batalkan', { ...common, action: 'cancelMatch', expectedStatus: match.status }, 'button compact') + '</div></section>';
   }
 
@@ -140,23 +135,26 @@ export async function host() {
     const played = sessionGames(session);
     const playing = activePlayerCourts(session);
     const occupied = new Set(session.matches.filter(match => match.status === 'active').map(match => match.court));
-    const courtOrder = session.activeCourts.slice().sort((a, b) => Number(occupied.has(b)) - Number(occupied.has(a)));
+    const queued = session.matches.filter(match => match.status === 'queued');
+    const courtOrder = session.activeCourts.filter(court => !session.tournamentCourts.includes(court) &&
+      (!session.regularPaused || occupied.has(court) || queued.some(match => match.court === court)))
+      .sort((a, b) => Number(occupied.has(b)) - Number(occupied.has(a)));
     const nicknames = new Map(data.players.map(player => [
-      player.id, (player.nickname || player.name) + ' · ' + (played.get(player.id) ?? 0) + 'x main',
+      player.id, (player.nickname || player.name) + ' · ' + (played[player.id] ?? 0) + 'x main',
     ]));
     const pendingCount = data.sessions.reduce((count, item) => count + item.matches.filter(needsScore).length, 0);
-    return '<section><div class="section-head"><h2>Lapangan (' + session.courts + ')</h2><div class="actions"><button type="button" class="button compact" id="manage-courts">Kelola Lapangan</button><a class="button compact" href="#skor">Skor belum diisi (' + pendingCount + ')</a></div></div>' +
-      (!session.courts ? empty('Belum ada lapangan aktif.') : '') + '<div class="court-grid">' + courtOrder.map(court => {
-        if (session.tournamentCourts.includes(court)) return '<article class="panel court"><h3>Lapangan ' + court +
-          '</h3><a class="button compact" href="#turnamen">Dipakai turnamen</a></article>';
+    return '<section><div class="section-head"><h2>' + (session.tournamentCourts.length ? 'Lapangan fun game' : 'Lapangan') +
+      ' (' + (session.regularPaused ? 0 : courtOrder.length) + ')</h2><div class="actions"><button type="button" class="button compact" id="manage-courts">Kelola Lapangan</button><a class="button compact" href="#skor">Skor belum diisi (' + pendingCount + ')</a></div></div>' +
+      (session.tournamentCourts.length ? '<p class="muted"><a href="#turnamen">Lapangan turnamen · ' + session.tournamentCourts.join(', ') + '</a></p>' : '') +
+      (session.regularPaused ? empty('Fun game dijeda untuk turnamen. Antrean tetap tersimpan.') : !courtOrder.length ? empty('Belum ada lapangan aktif.') : '') + '<div class="court-grid">' + courtOrder.map(court => {
         const active = session.matches.find(match => match.court === court && match.status === 'active');
-        const queue = session.matches.filter(match => match.court === court && match.status === 'queued');
-        const blockers = queue.map(match => queueBlockers(session, match, playing));
+        const queue = queued.filter(match => match.court === court);
+        const blockers = queue.map(match => session.regularPaused ? [] : queueBlockers(session, match, playing));
         return '<article class="panel court"><h3>Lapangan ' + court + '</h3>' +
           (active ? courtMatch(session, active, nicknames, 0, false) : empty('Lapangan kosong.')) +
           (queue.length ? '<h4>Antrean (' + queue.length + '/2)</h4>' + queue.map((match, index) => courtMatch(session,
             match, nicknames, index + 1, !active && (index === 0 || blockers[0].length > 0 || queue[0].confirmedReplacements?.length > 0), blockers[index])).join('') : '') +
-          (queue.length < 2 ? button('Susun laga', 'type="button" data-court="' + court + '"', 'button full') : '') + '</article>';
+          (!session.regularPaused && queue.length < 2 ? button('Susun laga', 'type="button" data-court="' + court + '"', 'button full') : '') + '</article>';
       }).join('') + '</div></section>';
   }
 
@@ -179,7 +177,7 @@ export async function host() {
     const available = Array.from({length:20}, (_,i) => i+1).filter(n => !numbers.includes(n));
     const rows = numbers.map(n => {
       const busyCourt = session.matches.some(m => m.court === n && ['active','queued'].includes(m.status));
-      const reserved = session.tournamentCourts.includes(n) || (session.tournamentCourts.length && session.courts - session.tournamentCourts.length === 1);
+      const reserved = session.tournamentCourts.includes(n) || (!session.regularPaused && session.tournamentCourts.length && session.courts - session.tournamentCourts.length === 1);
       return '<li><strong>Lapangan ' + n + '</strong>' + (reserved ? badge('Dialokasikan selama turnamen') : busyCourt ?
         badge('Ada laga aktif / antre') : button('Nonaktifkan', 'type="button" data-disable-court="' + n + '"', 'button compact')) + '</li>';
     }).join('');
@@ -264,6 +262,8 @@ export async function host() {
         feedback((next ? 'Laga berikutnya dimulai. ' : 'Laga selesai. ') + 'Skor bisa diisi belakangan.');
       } else {
         const captions = { deleteMatch: 'Laga telah dihapus.', deleteScore: 'Skor dihapus dari Riwayat dan statistik pemain.', score: 'Skor resmi disimpan.', addPlayer: 'Pemain ditambahkan.', editPlayer: 'Pemain diperbarui.', editQueuedMatch: 'Susunan antrean diperbarui.', removeSignup: 'Nama dikeluarkan dari daftar.', rescheduleSession: 'Tanggal sesi diperbarui.', moveQueuedMatch: payload.start ? 'Laga dipindah dan dimulai.' : 'Antrean dipindah.', confirmReplacement: 'Permintaan dikonfirmasi. Laga ditahan.', dismissReplacement: 'Permintaan diabaikan.' };
+        if (payload.action === 'tournamentSetCourts') feedback('Pembagian lapangan disimpan.');
+        if (payload.action === 'tournamentUnassign') feedback('Jadwal dibatalkan. Laga tetap ada di bagan.');
         if (payload.action === 'tournamentSwapPlayers') feedback('Pemain sudah ditukar.');
         if (payload.action === 'tournamentDeleteCancelled') feedback('Turnamen dibatalkan sudah dihapus dari riwayat.');
         if (captions[payload.action]) feedback(captions[payload.action]);
@@ -276,7 +276,7 @@ export async function host() {
         data = await api(endpoint); dialog?.close(); render();
         throw new Error(error.message + ' Buka Susun laga lagi untuk saran terbaru.');
       }
-      if (error.status === 409 && (payload.revision !== undefined || payload.tierRevision !== undefined)) {
+      if (error.status === 409 && (payload.revision !== undefined || payload.tierRevision !== undefined || payload.action === 'tournamentSetCourts')) {
         data = await api(endpoint); dialog?.close(); render();
       }
       throw error;
@@ -364,10 +364,11 @@ export async function host() {
           (!values.includes(player.id) && player.display.toLocaleLowerCase('id').includes(query)));
         control.innerHTML = '<option value="">' + (available.length ? 'Pilih pemain ' + (index % 2 + 1) : 'Tidak ada pemain cocok') + '</option>' +
           available.map(player => '<option value="' + esc(player.id) + '">' + esc(player.display) +
-            ' · ' + player.tier + ' · ' + (played.get(player.id) ?? 0) + 'x main' +
+            ' · ' + player.tier + ' · ' + (played[player.id] ?? 0) + 'x main' +
             (playing.has(player.id) ? ' · Main di Lap. ' + playing.get(player.id) :
               session.scheduledTournamentPlayerIds?.includes(player.id) ? ' · Terjadwal di turnamen' :
-                session.attendance[player.id]?.status === 'ready' ? '' : ' · Belum siap') + '</option>').join('');
+                session.attendance[player.id]?.status !== 'ready' ? ' · Belum siap' :
+                  session.eliminatedTournamentPlayerIds?.includes(player.id) ? ' · Gugur turnamen' : '') + '</option>').join('');
         control.value = chosen;
       });
     }

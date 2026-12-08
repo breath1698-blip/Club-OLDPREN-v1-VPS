@@ -1,5 +1,5 @@
 import { randomUUID, randomInt } from 'node:crypto';
-import { activeTournamentLegs, affectedFixtures, aggregate, balancedTeams, buildTournament, finishTournamentMatch, groupStandings, namedTeams,
+import { activeTournamentLegs, affectedFixtures, aggregate, balancedTeams, buildTournament, eliminatedTournamentPlayers, finishTournamentMatch, groupStandings, namedTeams,
   recordTournamentScore, tournamentCourts, tournamentLegs, tournamentTeamName } from './tournament.mjs';
 
 export const newClub = () => ({ players: [], sessions: [], signups: {}, sequence: 0 });
@@ -33,7 +33,8 @@ function validateSessionDate(club, date, now, sessionId) {
 const maxCourts = 20;
 // Sessions created before individually numbered courts stored only their count.
 const activeCourts = session => session.activeCourts ?? Array.from({ length: session.courts }, (_, i) => i + 1);
-const regularCourts = session => activeCourts(session).filter(court => !tournamentCourts(session).includes(court));
+const regularPaused = session => session.tournament?.status === 'running' && session.tournament.regularPaused === true;
+const regularCourts = session => regularPaused(session) ? [] : activeCourts(session).filter(court => !tournamentCourts(session).includes(court));
 
 function courtPlan(club, date) {
   const playerIds = (club.signups[date] ?? []).filter(playerId =>
@@ -71,7 +72,19 @@ function currentRating(legacyRating) {
   const ceiling = legacyTiers[index - 1]?.[1] ?? minimum + 30;
   return (7 - index) * 500 + (legacyRating - minimum) * 500 / (ceiling - minimum);
 }
-const allMatches = club => club.sessions.flatMap(session => session.matches);
+const sessionTournaments = session => [session.tournament, ...(session.pastTournaments ?? [])].filter(Boolean);
+function ratedTournamentGames(session) {
+  return sessionTournaments(session).flatMap(tournament => tournament.matches.flatMap(match =>
+    match.legs.flatMap((leg, index) => {
+      if (leg.status !== 'done' || !leg.ratingVersion || !Number.isSafeInteger(leg.finishOrder) || !leg.score) return [];
+      const score = tournament.scoring === 'relay' && index === 1 ?
+        leg.score.map((points, side) => points - match.legs[0].score[side]) : leg.score;
+      if (!validScore(score)) return [];
+      return [{ score, teams: leg.teams, court: leg.court, finishedAt: leg.finishedAt,
+        finishOrder: leg.finishOrder, ratingVersion: leg.ratingVersion, tournament: true }];
+    })));
+}
+const allMatches = club => club.sessions.flatMap(session => [...session.matches, ...ratedTournamentGames(session)]);
 const teamAverage = (team, strength) => team.reduce((total, playerId) => total + strength.get(playerId).rating, 0) / team.length;
 
 function resultPoints(difference, margin, legacy) {
@@ -101,7 +114,7 @@ export function standings(club, awardMonths = []) {
   // A rolled-back server replays ALL prior results with the old rules. Keep its
   // scale separately so each unversioned result uses the delta it actually earned.
   const legacyStrength = new Map(club.players.map(p => [p.id, {
-    rating: legacyStartingRatings.get(p.initialTier ?? 'F'), usesCalibration: !p.initialTier,
+    rating: legacyStartingRatings.get(p.initialTier ?? 'F'), usesCalibration: !p.initialTier, games: 0,
   }]));
   const adjustments = club.players.flatMap(player => (player.tierAdjustments ?? []).map(entry => ({ ...entry, playerId: player.id })))
     .sort((left, right) => left.after - right.after);
@@ -139,7 +152,7 @@ export function standings(club, awardMonths = []) {
     // same view so any v2 result recorded during rollback keeps its original delta.
     const v2Change = resultPoints(teamAverage(winnerTeam, v2Strength) - teamAverage(loserTeam, v2Strength), margin, false);
     const oldChange = resultPoints(teamAverage(winnerTeam, legacyStrength) - teamAverage(loserTeam, legacyStrength), margin, true);
-    const month = awardMonths.length && match.finishedAt ? day(new Date(match.finishedAt)).slice(0, 7) : null;
+    const month = awardMonths.length && !match.tournament && match.finishedAt ? day(new Date(match.finishedAt)).slice(0, 7) : null;
     const trackAward = awardMonths.includes(month);
 
     const priorRatings = match.teams.map(team => team.map(playerId => strength.get(playerId).rating));
@@ -151,19 +164,24 @@ export function standings(club, awardMonths = []) {
         const before = visibleTier(player);
         const startingRating = player.rating;
         const adjustment = points => won ? points * (calibrating ? 3 : 1) : -(calibrating ? Math.ceil(points / 2) : points);
-        const shadow = legacyStrength.get(playerId);
-        const oldStart = shadow.rating;
-        // Rollback servers ignore placement targets and host overrides: their bonus lasts five games.
-        const legacyCalibrating = shadow.usesCalibration && player.games < 5;
-        shadow.rating += won ? oldChange * (legacyCalibrating ? 3 : 1)
-          : -(legacyCalibrating ? Math.ceil(oldChange / 2) : oldChange);
-        const mappedEnd = currentRating(shadow.rating);
-        const oldDelta = mappedEnd - currentRating(oldStart);
+        let oldDelta = 0;
+        let priorDelta = 0;
         const prior = v2Strength.get(playerId);
         const priorStart = prior.rating;
-        const priorDelta = v2 ? (won ? v2Change * (legacyCalibrating ? 3 : 1)
-          : -(legacyCalibrating ? Math.ceil(v2Change / 2) : v2Change)) : oldDelta;
-        prior.rating = seenV2 ? Math.max(0, priorStart + priorDelta) : mappedEnd;
+        // Rollback versions did not include tournament results in their rating replay.
+        if (!match.tournament) {
+          const shadow = legacyStrength.get(playerId);
+          const oldStart = shadow.rating;
+          const legacyCalibrating = shadow.usesCalibration && shadow.games < 5;
+          shadow.rating += won ? oldChange * (legacyCalibrating ? 3 : 1)
+            : -(legacyCalibrating ? Math.ceil(oldChange / 2) : oldChange);
+          shadow.games++;
+          const mappedEnd = currentRating(shadow.rating);
+          oldDelta = mappedEnd - currentRating(oldStart);
+          priorDelta = v2 ? (won ? v2Change * (legacyCalibrating ? 3 : 1)
+            : -(legacyCalibrating ? Math.ceil(v2Change / 2) : v2Change)) : oldDelta;
+          prior.rating = seenV2 ? Math.max(0, priorStart + priorDelta) : mappedEnd;
+        }
         player.rating = !newBaseline ? prior.rating : Math.max(0, startingRating +
           (v3 ? adjustment(change) : v2 ? prior.rating - priorStart : oldDelta));
         if (trackAward) {
@@ -231,11 +249,23 @@ function shuffle(items, pick) {
   return items;
 }
 
+const completedRegularGames = session => session.matches.filter(match => ['finished', 'unscored'].includes(match.status));
+function sessionGameCounts(session) {
+  const games = new Map();
+  const tournamentGames = sessionTournaments(session).flatMap(tournament => tournament.matches.flatMap(match =>
+    match.legs.filter(leg => leg.status === 'done')));
+  for (const game of [...completedRegularGames(session), ...tournamentGames]) {
+    for (const id of game.teams.flat()) games.set(id, (games.get(id) ?? 0) + 1);
+  }
+  return games;
+}
+
 export function suggest(club, session, locked) {
   return suggestOptions(club, session, locked)[0];
 }
 
 export function suggestOptions(club, session, locked, pick = randomInt, allowBusy = false) {
+  requireRule(!regularPaused(session), 'Fun game sedang dijeda untuk turnamen.', 409);
   requireRule(Array.isArray(locked) && locked.length === 4, 'Pilih empat slot pemain.');
   const busy = activeIds(session);
   const queued = queuedIds(session);
@@ -249,11 +279,12 @@ export function suggestOptions(club, session, locked, pick = randomInt, allowBus
   requireRule(new Set(pins).size === pins.length && pins.every(playerId => available.some(player => player.id === playerId)), 'Pemain yang dipilih sedang tidak tersedia.');
   requireRule(available.length >= 4, 'Butuh empat pemain siap main yang belum terjadwal.');
   const strength = standings(club);
-  const played = session.matches.filter(m => ['finished','unscored'].includes(m.status)).sort((a,b) => a.finishOrder - b.finishOrder);
-  const games = new Map(), partners = new Map(), opponents = new Map();
+  const played = completedRegularGames(session).sort((a,b) => a.finishOrder - b.finishOrder);
+  const games = sessionGameCounts(session);
+  const eliminated = new Set(eliminatedTournamentPlayers(session.tournament));
+  const partners = new Map(), opponents = new Map();
   const add = (map, key, weight) => map.set(key, (map.get(key) || 0) + weight);
   const pair = (a,b) => a < b ? a + ':' + b : b + ':' + a;
-  for (const m of played) for (const id of m.teams.flat()) add(games, id, 1);
   const recent = [...played, ...session.matches.filter(match => match.status === 'active')].slice(-8);
   recent.forEach(({teams:[a,b]}, i) => {
     for (const t of [a,b]) add(partners, pair(...t), i+1);
@@ -263,7 +294,8 @@ export function suggestOptions(club, session, locked, pick = randomInt, allowBus
   const first = Math.min(...available.map(p => since(p.id)));
   const group = id => Math.floor((since(id)-first)/120000);
   const priority = (a,b) => Number(busy.has(a)) - Number(busy.has(b)) ||
-    (games.get(a) ?? 0) - (games.get(b) ?? 0) || group(a) - group(b);
+    (games.get(a) ?? 0) - (games.get(b) ?? 0) ||
+    Number(eliminated.has(b)) - Number(eliminated.has(a)) || group(a) - group(b);
   const pool = available.map(p=>p.id).filter(id=>!pins.includes(id)).sort((a,b)=>priority(a,b) || a.localeCompare(b));
   const needed = 4-pins.length;
   if (!needed) return [[locked.slice(0,2),locked.slice(2)]];
@@ -440,7 +472,7 @@ export function applyHost(club, data, now, host) {
     } else {
       requireRule(current.includes(court), 'Lapangan ini sudah nonaktif.', 409);
       requireRule(!tournamentCourts(session).includes(court) && (!session.tournament || session.tournament.status !== 'running' ||
-        regularCourts(session).length > 1), 'Turnamen masih memakai pembagian lapangan ini.', 409);
+        regularPaused(session) || regularCourts(session).length > 1), 'Turnamen masih memakai pembagian lapangan ini.', 409);
       requireRule(!session.matches.some(m => m.court === court && ['active','queued'].includes(m.status)), 'Selesaikan atau batalkan laga di lapangan ini dulu.', 409);
       session.activeCourts = current.filter(n => n !== court);
     }
@@ -485,6 +517,9 @@ export function applyHost(club, data, now, host) {
       else session.attendance[playerId] = { status: data.status, since };
     }
     return;
+  }
+  if (['createMatch', 'editQueuedMatch', 'moveQueuedMatch', 'startMatch'].includes(action)) {
+    requireRule(!regularPaused(session), 'Fun game sedang dijeda untuk turnamen.', 409);
   }
   if (action === 'createMatch' || action === 'editQueuedMatch') {
     const editing = action === 'editQueuedMatch';
@@ -617,6 +652,16 @@ function validateTournamentScore(tournament, match, data) {
   }
 }
 
+function validateTournamentCourts(session, courts, pauseRegular) {
+  requireRule(typeof pauseRegular === 'boolean', 'Pilih mode fun game yang valid.');
+  const numbers = activeCourts(session);
+  requireRule(Array.isArray(courts) && courts.length > 0 && (pauseRegular || courts.length < numbers.length) &&
+    new Set(courts).size === courts.length && courts.every(court => numbers.includes(court)),
+  pauseRegular ? 'Pilih minimal satu lapangan aktif untuk turnamen.' : 'Pilih lapangan turnamen dan sisakan minimal satu lapangan reguler.');
+  requireRule(!session.matches.some(match => courts.includes(match.court) && ['active', 'queued'].includes(match.status)),
+    'Lapangan turnamen masih punya laga reguler atau antrean.', 409);
+}
+
 function applyTournament(club, session, data, now, host) {
   const { action } = data;
   if (['tournamentOpen', 'tournamentRedraw', 'tournamentSetTeams'].includes(action)) {
@@ -630,6 +675,7 @@ function applyTournament(club, session, data, now, host) {
     const format = edit ? session.tournament.format : data.format;
     const playerIds = edit ? session.tournament.teams.flatMap(team => team.players) : data.playerIds;
     const courts = edit ? session.tournament.courts : data.courts;
+    const pauseRegular = (edit ? session.tournament.regularPaused : data.regularPaused) ?? false;
     const teamSize = edit ? (session.tournament.teamSize ?? 4) : (data.teamSize ?? 4);
     const teamMode = action === 'tournamentSetTeams' ? 'manual' : action === 'tournamentRedraw' ? 'auto' : (data.teamMode ?? 'auto');
     requireRule(teamMode === 'auto' || teamMode === 'manual', 'Pilih susunan tim manual atau otomatis.');
@@ -642,12 +688,7 @@ function applyTournament(club, session, data, now, host) {
     const registered = new Set(club.signups[session.date] ?? []);
     const entrants = club.players.filter(player => !player.archived && registered.has(player.id) && playerIds.includes(player.id));
     requireRule(entrants.length === playerIds.length, 'Hanya pemain aktif yang sudah daftar untuk sesi ini boleh ikut.', 409);
-    const numbers = activeCourts(session);
-    requireRule(Array.isArray(courts) && courts.length > 0 && courts.length < numbers.length &&
-      new Set(courts).size === courts.length && courts.every(court => numbers.includes(court)),
-    'Pilih lapangan turnamen dan sisakan minimal satu lapangan reguler.');
-    requireRule(!session.matches.some(match => courts.includes(match.court) && ['active', 'queued'].includes(match.status)),
-      'Lapangan turnamen masih punya laga reguler atau antrean.', 409);
+    validateTournamentCourts(session, courts, pauseRegular);
     let teams;
     if (teamMode === 'manual') {
       const groups = data.teamAssignments;
@@ -665,6 +706,7 @@ function applyTournament(club, session, data, now, host) {
     const tournament = buildTournament(format, teams, [...courts].sort((a, b) => a - b), teamSize);
     tournament.id = id();
     tournament.teamMode = teamMode;
+    tournament.regularPaused = pauseRegular;
     if (edit ? session.tournament.scoring === 'relay' : teamSize === 4) tournament.scoring = 'relay';
     tournament.names = Object.fromEntries(entrants.map(player => [player.id, label(player)]));
     tournament.rosterRevision = 0;
@@ -682,6 +724,25 @@ function applyTournament(club, session, data, now, host) {
   }
   requireRule(tournament && tournament.id === data.tournamentId && (tournament.status === 'running' ||
     (action === 'tournamentCorrectScore' && tournament.status === 'finished')), 'Turnamen sudah berubah atau selesai.', 409);
+  if (action === 'tournamentSetCourts') {
+    const { courts, expectedCourts } = data;
+    const pauseRegular = data.regularPaused ?? false;
+    requireRule(Array.isArray(expectedCourts) && expectedCourts.length === tournament.courts.length &&
+      tournament.courts.every((court, i) => court === expectedCourts[i]) &&
+      (data.expectedRegularPaused ?? false) === regularPaused(session),
+    'Pembagian lapangan sudah berubah. Cek pilihan terbaru lalu coba lagi.', 409);
+    validateTournamentCourts(session, courts, pauseRegular);
+    requireRule(activeTournamentLegs(session).every(leg => courts.includes(leg.court)),
+      'Selesaikan atau hentikan laga turnamen sebelum melepas lapangannya.', 409);
+    for (const leg of tournamentLegs(session)) {
+      if (leg.status !== 'waiting' || leg.court === null || courts.includes(leg.court)) continue;
+      leg.court = null;
+      leg.revision++;
+    }
+    tournament.courts = [...courts].sort((a, b) => a - b);
+    tournament.regularPaused = pauseRegular;
+    return;
+  }
   if (action === 'tournamentSwapPlayers') {
     const picks = data.players;
     requireRule(Array.isArray(picks) && picks.length === 2 && picks[0]?.teamId !== picks[1]?.teamId,
@@ -807,6 +868,9 @@ function applyTournament(club, session, data, now, host) {
   } else if (action === 'tournamentScore') {
     requireRule(leg.status === 'active', 'Mulai laga ganda sebelum memasukkan skor.', 409);
     validateTournamentScore(tournament, match, data);
+    leg.finishedAt = now.toISOString();
+    leg.finishOrder = ++club.sequence;
+    leg.ratingVersion = 3;
     recordTournamentScore(tournament, match, leg, data.score);
     startReleasedQueues(club, session, leg, now);
   } else {
@@ -873,7 +937,7 @@ export function clubView(club, now, host = false) {
       matches: tournament.matches.map(match => ({ ...match,
         ...(tournament.scoring === 'relay' ? { totalScore: aggregate(tournament, match) } : {}),
         ...(host ? { matchRevision: tournamentMatchRevision(match) } : {}),
-        legs: match.legs.map(({ audit, ...leg }) => host ? { ...leg, audit } : leg) })),
+        legs: match.legs.map(({ audit, finishOrder, ratingVersion, ...leg }) => host ? { ...leg, audit } : leg) })),
       playerStats: Object.fromEntries(tournament.teams.flatMap(team => team.players).map(id => {
         const { name, nickname, tier, wins, games, gender } = rosterById.get(id);
         return [id, { shortName: nickname || name.split(' ')[0], tier, wins, games, ...(host ? { gender } : {}) }];
@@ -898,12 +962,17 @@ export function clubView(club, now, host = false) {
     signup,
     sessions: club.sessions.slice().reverse().map(session => ({
       id: session.id, date: session.date, courts: session.courts, activeCourts: activeCourts(session),
-      tournamentCourts: tournamentCourts(session), tournament: session.tournament ? tournamentView(session.tournament) : null,
+      tournamentCourts: tournamentCourts(session), regularPaused: regularPaused(session), tournament: session.tournament ? tournamentView(session.tournament) : null,
       pastTournaments: (session.pastTournaments ?? []).map(tournamentView), closed: session.closed,
+      ...(host ? {} : { tournamentResults: ratedTournamentGames(session).map(({ score, court, finishedAt, teams }) => ({
+        score, court, finishedAt, tournament: true, teams: teams.map(team => team.map(id => ({ id, display: rosterById.get(id).display }))),
+      })) }),
       present: active.filter(player => ['ready', 'rest'].includes(session.attendance[player.id]?.status)).length,
       ...(host ? {
         attendance: session.attendance, registered: club.signups[session.date] ?? [],
         scheduledTournamentPlayerIds: [...scheduledTournamentIds(session)],
+        eliminatedTournamentPlayerIds: eliminatedTournamentPlayers(session.tournament),
+        playerGameCounts: Object.fromEntries(sessionGameCounts(session)),
         canReschedule: !session.closed && !session.tournamentStarted && !session.tournament && !session.pastTournaments?.length && !session.matches.some(match => match.startedAt),
       } : {}),
       matches: session.matches.filter(match => host || !match.scoreDeleted).map(match => ({

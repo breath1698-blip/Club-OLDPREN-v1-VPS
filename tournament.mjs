@@ -130,6 +130,23 @@ export function groupStandings(tournament, index) {
   return [...entries.values()].sort((a, b) => b.wins - a.wins || b.diff - a.diff || b.points - a.points || a.team - b.team);
 }
 
+export function eliminatedTournamentPlayers(tournament) {
+  if (!tournament || !['running', 'finished'].includes(tournament.status)) return [];
+  const eliminated = new Set();
+  const losses = new Map();
+  for (const match of tournament.matches) {
+    if (match.status !== 'done' || !match.loser || match.group != null) continue;
+    const defeats = (losses.get(match.loser) ?? 0) + 1;
+    losses.set(match.loser, defeats);
+    if (tournament.format !== 'double' || defeats >= 2) eliminated.add(match.loser);
+  }
+  for (const [index] of (tournament.groups ?? []).entries()) {
+    if (tournament.matches.some(match => match.group === index && match.status !== 'done')) continue;
+    for (const { team } of groupStandings(tournament, index).slice(2)) eliminated.add(team);
+  }
+  return tournament.teams.filter(team => eliminated.has(team.id)).flatMap(team => team.players);
+}
+
 export function advanceTournament(tournament) {
   const { matches } = tournament;
   function resolve(source) {

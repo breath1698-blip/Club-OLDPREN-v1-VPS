@@ -36,13 +36,16 @@ function manualEditor(players, hidden = false, teamSize = 4) {
       '" data-initial-team="' + (team ?? '') + '" required></select></label>').join('') + '</div></fieldset>';
 }
 
+const funGamePauseChoice = checked => '<label class="attendance-check"><input type="checkbox" name="regularPaused"' +
+  (checked ? ' checked' : '') + '>Jeda fun game</label>';
+
 function setup(session, roster) {
   const players = roster.filter(player => !player.archived && session.registered.includes(player.id));
   const emptyCourts = session.activeCourts.filter(court =>
     !session.matches.some(match => match.court === court && ['active', 'queued'].includes(match.status)));
   if (players.length < 4) return empty('Minimal 4 pemain harus daftar di Sesi Selasa untuk membuka turnamen.');
-  if (session.courts < 2 || !emptyCourts.length) return empty('Butuh lapangan kosong untuk turnamen dan minimal satu lapangan reguler.');
-  const defaults = emptyCourts.slice(-Math.min(2, session.courts - 1));
+  if (!emptyCourts.length) return empty('Butuh minimal satu lapangan kosong untuk turnamen.');
+  const defaults = emptyCourts.slice(-Math.max(1, Math.min(2, session.courts - 1)));
   return '<form class="panel stack" data-tournament-form="tournamentOpen" data-session="' + esc(session.id) + '">' +
     '<h2>Buka turnamen</h2><label for="tournament-format">Format</label><select id="tournament-format" name="format">' + Object.entries(formats).map(([key, caption]) =>
       '<option value="' + key + '">' + esc(caption) + '</option>').join('') + '</select>' +
@@ -52,7 +55,8 @@ function setup(session, roster) {
     session.activeCourts.map(court => '<label class="attendance-check"><input type="checkbox" name="court" value="' + court + '"' +
       (defaults.includes(court) ? ' checked' : '') + (!emptyCourts.includes(court) ? ' disabled' : '') +
       '>Lapangan ' + court + (!emptyCourts.includes(court) ? ' · terpakai' : '') + '</label>').join('') +
-    '</div><p class="muted">Lapangan lainnya tersedia untuk sesi reguler.</p></fieldset>' +
+    '</div>' + funGamePauseChoice(session.courts === 1) +
+    '<p class="muted">Kalau fun game dibuka, sisakan minimal satu lapangan untuk fun game.</p></fieldset>' +
     '<fieldset class="tournament-fields"><legend>Peserta dari Daftar main</legend>' +
     '<p class="muted" data-tournament-minimum></p>' +
     '<p role="status" data-entrant-count>' + players.length + ' dipilih</p><div class="tournament-entrants">' +
@@ -71,6 +75,23 @@ const formStart = (session, match, action, leg, className = 'stack') => '<form c
   (action === 'tournamentForfeit' ? ' data-match-revision="' + esc(match.matchRevision) + '"' : '') +
   (match ? ' data-match="' + match.id + '"' : '') + (leg === undefined ? '' :
   ' data-leg="' + leg + '" data-revision="' + match.legs[leg].revision + '"') + '>';
+
+function tournamentCourtSettings(session) {
+  const t = session.tournament;
+  const regularBusy = new Set(session.matches.filter(match => ['active', 'queued'].includes(match.status)).map(match => match.court));
+  const active = new Set(t.matches.flatMap(match => match.legs.filter(leg => leg.status === 'active').map(leg => leg.court)));
+  return formStart(session, null, 'tournamentSetCourts') +
+    '<fieldset class="tournament-fields"><legend>Ubah lapangan turnamen</legend><div class="actions">' +
+    session.activeCourts.map(court => {
+      const chosen = t.courts.includes(court);
+      const locked = active.has(court) || (!chosen && regularBusy.has(court));
+      const state = active.has(court) ? ' · Laga aktif' : !chosen && regularBusy.has(court) ? ' · Fun game / antrean' : '';
+      return '<label class="attendance-check"><input type="checkbox" name="court" value="' + court + '"' +
+        (chosen ? ' checked' : '') + (locked ? ' disabled' : '') + '>Lapangan ' + court + state + '</label>';
+    }).join('') + '</div>' + funGamePauseChoice(session.regularPaused) +
+    '<p class="muted">Kalau fun game dibuka, sisakan minimal satu lapangannya. Laga turnamen di lapangan yang dilepas perlu dijadwalkan ulang.</p>' +
+    '</fieldset><button class="button compact solid align-start">Simpan lapangan</button></form>';
+}
 
 function playerOption(tournament, id, label, attributes = '') {
   const player = tournament.playerStats?.[id];
@@ -141,7 +162,7 @@ function legCard(session, match, leg, i, editable, correctable) {
         '<option value="' + court + '"' + (leg.court === court ? ' selected' : '') + '>Lapangan ' + court + '</option>').join('') +
       '</select></label><div class="actions"><button class="button compact" value="tournamentAssign">Jadwalkan</button>' +
       '<button class="button solid compact" value="tournamentStart"' + (waitingForFirst ? ' disabled' : '') + '>Mulai</button>' +
-      (leg.court ? '<button class="button compact" value="tournamentUnassign">Lepas jadwal</button>' : '') + '</div></form>';
+      (leg.court ? '<button class="button compact" value="tournamentUnassign">Batalkan jadwal</button>' : '') + '</div></form>';
   }
   if (editable && leg.status === 'active') {
     controls = formStart(session, match, 'tournamentScore', i) + '<div class="score-fields">' +
@@ -205,19 +226,24 @@ function tournamentQueue(session) {
   const next = matchups.flatMap(match => {
     const teamBusy = matchups.some(other => other !== match && locksTeams(other) && other.sides.some(id => match.sides.includes(id)));
     const waiting = match.legs.flatMap((leg, i) => leg.status === 'waiting' && !waitsForFirst(session.tournament, match, i)
-      ? [{ match, leg, blocked: teamBusy || !freeCourt || leg.teams.flat().some(id => playing.has(id) || session.attendance[id]?.status !== 'ready') }]
+      ? [{ match, leg, index: i, blocked: teamBusy || !freeCourt || leg.teams.flat().some(id => playing.has(id) || session.attendance[id]?.status !== 'ready') }]
       : []);
-    return waiting.length || !['ready', 'tied'].includes(match.status) ? waiting : [{ match, blocked: teamBusy }];
+    if (waiting.length || !['ready', 'tied'].includes(match.status)) return waiting;
+    const teamsReady = match.sides.every(side => session.tournament.teams.find(team => team.id === side).players
+      .filter(id => !playing.has(id) && session.attendance[id]?.status === 'ready').length >= 2);
+    return [{ match, blocked: teamBusy || !freeCourt || !teamsReady }];
   }).sort((a, b) => legPriority(a) - legPriority(b)).slice(0, 3);
   const teamNameById = new Map(session.tournament.teams.map(team => [team.id, team.name]));
   function list(title, rows) {
     return '<section class="panel tournament-list"><h2>' + title + '</h2>' +
-      (rows.length ? '<ul class="host-list">' + rows.map(({ match, leg, i, blocked }) => '<li><div><strong>' +
+      (rows.length ? '<ul class="host-list">' + rows.map(({ match, leg, i, index, blocked }) => '<li><div><strong>' +
         esc(match.sides.map(id => teamNameById.get(id)).join(' vs ')) + '</strong><small>' +
         (leg?.court ? 'Lapangan ' + leg.court : 'Lapangan belum ditentukan') + (blocked ? ' · Belum bisa mulai' : '') + '</small></div>' +
-        '<button type="button" class="button compact' + (i === undefined ? '' : ' solid') +
+        '<div class="actions"><button type="button" class="button compact' + (i === undefined ? '' : ' solid') +
         '" data-fixture="' + esc(matchKey(session, match)) + '"' + (i === undefined ? '' : ' data-score-leg="' + i + '"') +
-        '>' + (i === undefined ? 'Buka laga' : 'Isi skor') + '</button></li>').join('') + '</ul>' : empty('Belum ada laga yang siap.')) +
+        '>' + (i === undefined ? 'Buka laga' : 'Isi skor') + '</button>' +
+        (index !== undefined && leg.court ? formStart(session, match, 'tournamentUnassign', index) +
+          '<button class="button compact">Batalkan jadwal</button></form>' : '') + '</div></li>').join('') + '</ul>' : empty('Belum ada laga yang siap.')) +
       '</section>';
   }
   return '<div class="tournament-first">' + (live.length ? list('Laga berlangsung', live) : '') + list('Laga berikutnya', next) + '</div>';
@@ -352,8 +378,9 @@ export function tournamentPage(sessions, roster, host = false) {
     const management = '<dl class="tournament-meta"><div><dt>Tim</dt><dd>' + teamSizeOf(t) + ' pemain · ' +
       (teamSizeOf(t) === 2 ? 'Satu laga ganda' : t.scoring === 'relay' ? 'Dua laga ganda, skor estafet' : 'Dua laga ganda, skor dijumlah') + '</dd></div>' +
       '<div><dt>Turnamen</dt><dd>Lapangan ' + t.courts.join(', ') + '</dd></div>' +
-      (t.status === 'running' ? '<div><dt>Reguler</dt><dd>Lapangan ' +
-        session.activeCourts.filter(court => !t.courts.includes(court)).join(', ') + '</dd></div>' : '') + '</dl>' +
+      (t.status === 'running' ? '<div><dt>Fun game</dt><dd>' + (t.regularPaused ? 'Dijeda' :
+        'Lapangan ' + session.activeCourts.filter(court => !t.courts.includes(court)).join(', ')) + '</dd></div>' : '') + '</dl>' +
+      (editable ? tournamentCourtSettings(session) : '') +
       (canReset ? '<div class="actions">' + (canEditTeams ? formStart(session, null, 'tournamentRedraw') +
         '<button class="button compact">Acak ulang tim</button></form>' : '') + formStart(session, null, 'tournamentCancel') +
         '<button class="button compact">' + (t.status === 'running' ? 'Batalkan &amp; reset' : 'Reset turnamen') + '</button></form></div>' : '');
@@ -517,7 +544,7 @@ export function bindTournament(update, sessions = [], searchState, roster = []) 
       event.preventDefault();
       const action = event.submitter?.value || form.dataset.tournamentForm;
       if ((action === 'tournamentCancel' && !confirm('Reset turnamen ini? Jadwal aktif dibatalkan, lapangan kembali ke sesi reguler, dan skor yang sudah disimpan tetap ada di riwayat.')) ||
-          (action === 'tournamentDeleteCancelled' && !confirm('Hapus permanen turnamen yang dibatalkan ini beserta skor dari riwayat?')) ||
+          (action === 'tournamentDeleteCancelled' && !confirm('Hapus permanen turnamen ini beserta skornya? Rating dan win rate akan dihitung ulang.')) ||
           (action === 'tournamentStop' && !confirm('Hentikan laga dan kembalikan ke jadwal?'))) return;
       const fields = new FormData(form);
       const payload = { action, sessionId: form.dataset.session, tournamentId: form.dataset.tournament };
@@ -527,8 +554,15 @@ export function bindTournament(update, sessions = [], searchState, roster = []) 
       });
       if (action === 'tournamentOpen') Object.assign(payload, {
         format: fields.get('format'), playerIds: fields.getAll('player'), courts: fields.getAll('court').map(Number), teamMode: fields.get('teamMode'),
-        teamSize: Number(fields.get('teamSize')),
+        teamSize: Number(fields.get('teamSize')), regularPaused: fields.has('regularPaused'),
       });
+      if (action === 'tournamentSetCourts') {
+        const session = sessions.find(session => session.id === payload.sessionId);
+        payload.expectedCourts = session?.tournament?.courts;
+        payload.expectedRegularPaused = Boolean(session?.regularPaused);
+        payload.regularPaused = fields.has('regularPaused');
+        payload.courts = [...form.querySelectorAll('[name="court"]:checked')].map(input => Number(input.value));
+      }
       if (action === 'tournamentSetTeams') payload.rosterRevision = Number(form.dataset.rosterRevision);
       if (action === 'tournamentSetTeams' || payload.teamMode === 'manual') {
         const assigned = [...form.querySelectorAll('[data-person-team]:enabled')];

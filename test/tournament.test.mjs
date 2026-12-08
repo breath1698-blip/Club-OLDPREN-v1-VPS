@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyHost, clubView, newClub, suggestOptions } from '../domain.mjs';
-import { balancedTeams, buildTournament, namedTeams, recordTournamentScore } from '../tournament.mjs';
+import { applyHost, clubView, newClub, standings, suggestOptions } from '../domain.mjs';
+import { balancedTeams, buildTournament, eliminatedTournamentPlayers, namedTeams, recordTournamentScore } from '../tournament.mjs';
 
 const now = new Date('2026-12-08T10:00:00Z');
 const date = '2026-12-08';
@@ -71,6 +71,146 @@ function fixture() {
   const open = (fields = {}) => act('tournamentOpen', { format: 'single', playerIds: playerIds.slice(0, 8), courts: [3, 4], ...fields });
   return { club, act, open, session, playerIds };
 }
+
+test('session counts include tournament games and automatic fun game favors eliminated players at equal counts', () => {
+  const { act, open, session, club, playerIds } = fixture();
+  open({ teamSize: 2 });
+  const tournament = session.tournament;
+  const match = tournament.matches[0];
+  const keys = { tournamentId: tournament.id, matchId: match.id, legIndex: 0 };
+  act('tournamentPrepare', keys);
+  act('tournamentStart', { ...keys, court: 3, revision: 0 });
+  const view = () => clubView(club, now, true).sessions[0];
+  assert.deepEqual(view().playerGameCounts, {});
+  act('tournamentScore', { ...keys, revision: 1, score: [21, 15] });
+
+  const [winners, losers] = match.legs[0].teams;
+  const fresh = playerIds[8];
+  assert.deepEqual(view().playerGameCounts, Object.fromEntries([...winners, ...losers].map(id => [id, 1])));
+  assert.deepEqual(view().eliminatedTournamentPlayerIds, losers);
+  const ready = new Set([fresh, ...winners, ...losers]);
+  act('bulkAttendance', { playerIds: playerIds.filter(id => !ready.has(id)), status: 'rest' });
+  const high = new Set([...winners, losers[0]]);
+  for (const player of club.players) player.initialTier = high.has(player.id) ? 'A' : 'F';
+  const proposals = suggestOptions(club, session, [null, null, null, null]);
+  assert.ok(proposals.every(teams => [fresh, ...losers].every(id => teams.flat().includes(id))));
+  assert.ok(proposals[0].every(team => team.filter(id => high.has(id)).length === 1));
+
+  act('tournamentCancel', keys);
+  assert.deepEqual(view().playerGameCounts, Object.fromEntries([...winners, ...losers].map(id => [id, 1])));
+  const ranked = clubView(club, now).players;
+  assert.ok(ranked.filter(player => winners.includes(player.id)).every(player => player.wins === 1));
+  assert.ok(ranked.filter(player => losers.includes(player.id)).every(player => player.losses === 1));
+});
+
+test('group and double-elimination losers become eligible after actual elimination', () => {
+  const lineups = count => namedTeams(Array.from({ length: count }, (_, i) => ['p' + i + 'a', 'p' + i + 'b']));
+  function score(tournament, match) {
+    const leg = { status: 'active' };
+    match.legs.push(leg);
+    recordTournamentScore(tournament, match, leg, [21, 14]);
+  }
+
+  const double = buildTournament('double', lineups(4), [3], 2);
+  const opening = double.matches.filter(match => match.status === 'ready');
+  opening.forEach(match => score(double, match));
+  assert.deepEqual(eliminatedTournamentPlayers(double), []);
+  const lower = double.matches.find(match => match.status === 'ready' && match.stage.startsWith('Lower'));
+  score(double, lower);
+  assert.deepEqual(eliminatedTournamentPlayers(double), double.teams.find(team => team.id === lower.loser).players);
+
+  const groups = buildTournament('groups', lineups(6), [3], 2);
+  const group = groups.matches.filter(match => match.group === 0);
+  score(groups, group[0]);
+  assert.deepEqual(eliminatedTournamentPlayers(groups), []);
+  group.slice(1).forEach(match => score(groups, match));
+  assert.equal(eliminatedTournamentPlayers(groups).length, 2);
+  assert.ok(eliminatedTournamentPlayers(groups).every(id => groups.groups[0].some(teamId =>
+    groups.teams.find(team => team.id === teamId).players.includes(id))));
+});
+
+test('hosts can move courts between a running tournament and regular play without losing scores', () => {
+  const { act, open, session, playerIds, club } = fixture();
+  open({ teamSize: 2, playerIds });
+  const t = session.tournament;
+  const [active, scored, queued] = t.matches.filter(match => match.status === 'ready');
+  const action = (name, match, extra = {}) => act(name, { tournamentId: t.id, matchId: match.id, legIndex: 0,
+    revision: match.legs[0]?.revision ?? 0, ...extra });
+  for (const match of [active, scored, queued]) action('tournamentPrepare', match);
+  action('tournamentStart', active, { court: 3 });
+  action('tournamentStart', scored, { court: 4 });
+  action('tournamentScore', scored, { score: [21, 14] });
+  action('tournamentAssign', queued, { court: 4 });
+  const eligible = playerIds.filter(id => !queued.legs[0].teams.flat().includes(id));
+  act('createMatch', { court: 1, teams: [eligible.slice(0, 2), eligible.slice(2, 4)] });
+  const change = (courts, expectedCourts = t.courts) => act('tournamentSetCourts', { tournamentId: t.id, courts, expectedCourts }, 'host-kedua');
+  assert.throws(() => change([1, 3, 4]), /laga reguler atau antrean/);
+  assert.throws(() => change([4]), /laga turnamen/);
+  for (const invalid of [[], [3, 3], [3, 5], [1, 2, 3, 4]]) {
+    assert.throws(() => change(invalid), /minimal satu lapangan reguler/);
+  }
+  assert.deepEqual(t.courts, [3, 4]);
+  change([4, 2, 3]);
+  assert.deepEqual(clubView(club, now).sessions[0].tournamentCourts, [2, 3, 4]);
+  assert.throws(() => act('createMatch', { court: 2, teams: [playerIds.slice(8, 10), playerIds.slice(10, 12)] }), /sesi reguler/);
+  assert.throws(() => change([2, 3], [3, 4]), /Pembagian lapangan sudah berubah/);
+
+  const previousRevision = queued.legs[0].revision;
+  change([2, 3]);
+  assert.equal(session.courts, 4);
+  assert.equal(active.legs[0].status, 'active');
+  assert.equal(scored.legs[0].court, 4);
+  assert.deepEqual(scored.legs[0].score, [21, 14]);
+  assert.equal(queued.legs[0].court, null);
+  assert.equal(queued.legs[0].revision, previousRevision + 1);
+  assert.throws(() => action('tournamentAssign', queued, { court: 2, revision: previousRevision }), /sudah berubah/);
+  action('tournamentAssign', queued, { court: 2 });
+  act('createMatch', { court: 4, teams: [eligible.slice(4, 6), eligible.slice(6, 8)] });
+  assert.equal(session.matches.at(-1).court, 4);
+});
+
+test('hosts can pause and reopen regular play while preserving active games and the queue', () => {
+  const { act, open, session, playerIds, club } = fixture();
+  const enqueue = players => {
+    act('createMatch', { court: 1, teams: [players.slice(0, 2), players.slice(2)] });
+    return session.matches.at(-1);
+  };
+  const active = enqueue(playerIds.slice(0, 4));
+  act('startMatch', { matchId: active.id, revision: 0 });
+  const queued = enqueue(playerIds.slice(4, 8));
+  open({ teamSize: 2, playerIds: playerIds.slice(8), courts: [3] });
+  const tournament = session.tournament;
+  const options = { tournamentId: tournament.id, expectedCourts: [3], courts: [3] };
+  act('tournamentSetCourts', { ...options, regularPaused: true });
+  assert.equal(clubView(club, now).sessions[0].regularPaused, true);
+  assert.equal(active.status, 'active');
+  assert.throws(() => act('tournamentSetCourts', { ...options, regularPaused: false }), /sudah berubah/);
+  assert.throws(() => enqueue(playerIds.slice(8, 12)), /sedang dijeda/);
+  assert.throws(() => suggestOptions(club, session, [null, null, null, null]), /sedang dijeda/);
+  act('finishMatch', { matchId: active.id });
+  assert.equal(queued.status, 'queued');
+  assert.throws(() => act('startMatch', { matchId: queued.id, revision: 0 }), /sedang dijeda/);
+  act('tournamentSetCourts', { ...options, expectedRegularPaused: true, regularPaused: false });
+  assert.equal(clubView(club, now).sessions[0].regularPaused, false);
+  act('startMatch', { matchId: queued.id, revision: 0 });
+  assert.equal(queued.status, 'active');
+
+  const next = fixture();
+  next.open({ courts: [1, 2, 3, 4], regularPaused: true });
+  const event = next.session.tournament;
+  assert.equal(clubView(next.club, now).sessions[0].regularPaused, true);
+  next.act('tournamentCancel', { tournamentId: event.id });
+  assert.equal(clubView(next.club, now).sessions[0].regularPaused, false);
+
+  for (const court of [2, 3, 4]) next.act('deactivateCourt', { court });
+  next.open({ teamSize: 2, playerIds: next.playerIds.slice(0, 4), courts: [1], regularPaused: true });
+  const final = { tournamentId: next.session.tournament.id, matchId: 1, legIndex: 0, court: 1 };
+  next.act('tournamentPrepare', final);
+  next.act('tournamentStart', { ...final, revision: 0 });
+  next.act('tournamentScore', { ...final, revision: 1, score: [21, 18] });
+  assert.equal(clubView(next.club, now).sessions[0].regularPaused, false);
+  next.act('createMatch', { court: 1, teams: [next.playerIds.slice(0, 2), next.playerIds.slice(2, 4)] });
+});
 
 test('a scheduled tournament takes priority over automatic and manual regular starts', () => {
   const { act, open, session, club, playerIds } = fixture();
@@ -247,12 +387,13 @@ test('host roles play a relay from 21–10 to 42–26 without taking regular cou
   const view = clubView(club, now);
   assert.equal(view.sessions[0].tournament.status, 'finished');
   assert.deepEqual(view.sessions[0].tournamentCourts, []);
-  assert.ok(view.players.every(player => player.games === 0));
+  assert.equal(view.players.filter(player => player.games === 1).length, 8);
   act('score', { matchId: regular.id, revision: regular.revision, score: [21, 10] });
   const playerId = regularTeams[0][0];
   const publicStats = clubView(club, now).sessions[0].tournament.playerStats[playerId];
   const hostStats = clubView(club, now, true).sessions[0].tournament.playerStats[playerId];
-  assert.deepEqual(publicStats, { shortName: 'Dandy', tier: 'F', wins: 1, games: 1 });
+  const wonTournament = match.legs.some(leg => leg.teams[0].includes(playerId));
+  assert.deepEqual(publicStats, { shortName: 'Dandy', tier: 'F', wins: 1 + Number(wonTournament), games: 2 });
   assert.deepEqual(hostStats, { ...publicStats, gender: 'pria' });
 });
 
@@ -276,6 +417,39 @@ test('correcting a relay carry leaves a started dependent fixture unchanged', ()
   assert.deepEqual(final, previous);
   assert.deepEqual(a.legs[1].score, [42, 26]);
   assert.deepEqual(a.legs[0].audit[0].previous, [21, 10]);
+});
+
+test('relay rating uses each pair’s points, excludes equal pair scores, and replays corrections', () => {
+  const { act, open, session, club } = fixture();
+  open();
+  const t = session.tournament;
+  const match = t.matches[0];
+  const keys = { tournamentId: t.id, matchId: match.id };
+  const pairs = t.teams.map(team => team.players.slice(0, 2));
+  act('tournamentPairs', { ...keys, pairs });
+  for (const [legIndex, score] of [[0, [21, 10]], [1, [42, 37]]]) {
+    act('tournamentStart', { ...keys, legIndex, revision: 0, court: 3 });
+    act('tournamentScore', { ...keys, legIndex, revision: 1, score });
+  }
+  const playedFirst = match.legs[0].teams[0][0];
+  const playedSecond = match.legs[1].teams[0][0];
+  const rating = player => standings(club, ['2026-12']).get(player);
+  assert.equal(t.winner, match.sides[0]);
+  assert.equal(rating(playedFirst).rating, 266);
+  assert.equal(rating(playedFirst).wins, 1);
+  assert.equal(rating(playedSecond).rating, 234);
+  assert.equal(rating(playedSecond).losses, 1);
+  assert.deepEqual(clubView(club, now).sessions[0].tournamentResults.map(game => game.score), [[21, 10], [21, 27]]);
+  assert.deepEqual(rating(playedFirst).monthly.get('2026-12'), undefined);
+  const finishOrders = match.legs.map(leg => leg.finishOrder);
+  act('tournamentCorrectScore', { ...keys, legIndex: 0, revision: 2, score: [21, 16] });
+  assert.deepEqual(match.legs.map(leg => leg.finishOrder), finishOrders);
+  assert.equal(rating(playedSecond).rating, 250);
+  assert.equal(rating(playedSecond).games, 0);
+  assert.equal(clubView(club, now, true).sessions[0].playerGameCounts[playedSecond], 1);
+  delete match.legs[0].ratingVersion;
+  assert.equal(rating(playedFirst).games, 0);
+  assert.equal(clubView(club, now, true).sessions[0].playerGameCounts[playedFirst], 1);
 });
 
 test('turnamen lama memakai agregat dan laga penentunya sendiri', () => {
