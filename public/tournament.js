@@ -544,7 +544,7 @@ export function bindTournament(update, sessions = [], searchState, roster = []) 
       event.preventDefault();
       const action = event.submitter?.value || form.dataset.tournamentForm;
       if ((action === 'tournamentCancel' && !confirm('Reset turnamen ini? Jadwal aktif dibatalkan, lapangan kembali ke sesi reguler, dan skor yang sudah disimpan tetap ada di riwayat.')) ||
-          (action === 'tournamentDeleteCancelled' && !confirm('Hapus permanen turnamen yang dibatalkan ini beserta skor dari riwayat?')) ||
+          (action === 'tournamentDeleteCancelled' && !confirm('Hapus permanen turnamen ini beserta skornya? Rating dan win rate akan dihitung ulang.')) ||
           (action === 'tournamentStop' && !confirm('Hentikan laga dan kembalikan ke jadwal?'))) return;
       const fields = new FormData(form);
       const payload = { action, sessionId: form.dataset.session, tournamentId: form.dataset.tournament };

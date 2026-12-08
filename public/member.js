@@ -1,5 +1,5 @@
 import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, winRateText } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=30';
+import { tournamentPage, bindTournament } from './tournament.js?v=31';
 
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const winRate = player => player.games ? winRateText(player) : '<span aria-label="Belum ada hasil resmi">–</span>';
@@ -257,7 +257,7 @@ export async function member(path) {
   function playerMatchHistory(playerId) {
     const sessions = data.sessions.map(session => ({
       date: session.date,
-      matches: session.matches.flatMap(match => {
+      matches: [...session.matches, ...(session.tournamentResults ?? [])].flatMap(match => {
         if (!match.score) return [];
         const side = match.teams.findIndex(team => team.some(player => player.id === playerId));
         return side < 0 ? [] : [{ match, side }];
@@ -273,7 +273,8 @@ export async function member(path) {
         const partners = match.teams[side].filter(player => player.id !== playerId).map(player => player.display).join(', ');
         const opponents = match.teams[1 - side].map(player => player.display).join(', ');
         return '<article class="match"><div class="actions">' + badge(score[0] > score[1] ? 'Menang' : 'Kalah') +
-          '<strong class="result">' + scoreText(score) + '</strong><span>Lapangan ' + match.court + '</span></div>' +
+          '<strong class="result">' + scoreText(score) + '</strong><span>Lapangan ' + match.court + '</span>' +
+          (match.tournament ? badge('Turnamen') : '') + '</div>' +
           '<p>Partner: ' + esc(partners) + '</p><p>Lawan: ' + esc(opponents) + '</p></article>';
       }).join('') + '</details>'
     ).join('') + '</div>';

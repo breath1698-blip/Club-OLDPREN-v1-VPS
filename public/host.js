@@ -1,5 +1,5 @@
 import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=30';
+import { tournamentPage, bindTournament } from './tournament.js?v=31';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
@@ -7,13 +7,7 @@ const attendanceLabels = { absent: 'Belum datang', ready: 'Siap main', rest: 'Is
 const actionButton = (label, payload, style = 'button') =>
   button(label, 'type="button" data-action="' + esc(JSON.stringify(payload)) + '"', style);
 const needsScore = match => ['finished', 'unscored'].includes(match.status) && !match.score && !match.scoreDeleted;
-function sessionGames(session) {
-  const counts = new Map();
-  for (const match of session.matches.filter(match => ['finished', 'unscored'].includes(match.status))) {
-    for (const player of match.teams.flat()) counts.set(player.id, (counts.get(player.id) ?? 0) + 1);
-  }
-  return counts;
-}
+const sessionGames = session => session.playerGameCounts ?? {};
 
 function tierField(player, initial) {
   const calibrating = player && player.calibration !== null && player.calibration < player.calibrationTarget;
@@ -100,7 +94,7 @@ export async function host() {
         const status = session.attendance[player.id]?.status || 'absent';
         return '<li data-attendance-name="' + esc(player.display) + '" data-attendance-status="' + status + '"><div class="attendance-person"><label class="attendance-check">' +
           '<input type="checkbox" data-attendance-select="' + esc(player.id) + '"><span class="sr">Pilih ' + esc(player.display) + '</span></label>' +
-          '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played.get(player.id) ?? 0) + 'x main</span></div></div>' +
+          '<div><strong>' + esc(player.display) + '</strong> <span class="muted">' + (played[player.id] ?? 0) + 'x main</span></div></div>' +
           tierBadge(player.tier) + '<label class="compact-label"><span class="sr">Kehadiran ' + esc(player.display) + '</span><select data-attendance="' + esc(player.id) +
           '"' + (status === 'ready' ? ' class="attendance-ready"' : '') + '>' + statusOption(status) + '</select></label></li>';
       }).join('') + '</ul></div>' : '').join('');
@@ -142,7 +136,7 @@ export async function host() {
     const occupied = new Set(session.matches.filter(match => match.status === 'active').map(match => match.court));
     const courtOrder = session.activeCourts.filter(court => session.regularPaused ? occupied.has(court) : !session.tournamentCourts.includes(court)).sort((a, b) => Number(occupied.has(b)) - Number(occupied.has(a)));
     const nicknames = new Map(data.players.map(player => [
-      player.id, (player.nickname || player.name) + ' · ' + (played.get(player.id) ?? 0) + 'x main',
+      player.id, (player.nickname || player.name) + ' · ' + (played[player.id] ?? 0) + 'x main',
     ]));
     const pendingCount = data.sessions.reduce((count, item) => count + item.matches.filter(needsScore).length, 0);
     return '<section><div class="section-head"><h2>' + (session.tournamentCourts.length ? 'Lapangan fun game' : 'Lapangan') +
@@ -366,10 +360,11 @@ export async function host() {
           (!values.includes(player.id) && player.display.toLocaleLowerCase('id').includes(query)));
         control.innerHTML = '<option value="">' + (available.length ? 'Pilih pemain ' + (index % 2 + 1) : 'Tidak ada pemain cocok') + '</option>' +
           available.map(player => '<option value="' + esc(player.id) + '">' + esc(player.display) +
-            ' · ' + player.tier + ' · ' + (played.get(player.id) ?? 0) + 'x main' +
+            ' · ' + player.tier + ' · ' + (played[player.id] ?? 0) + 'x main' +
             (playing.has(player.id) ? ' · Main di Lap. ' + playing.get(player.id) :
               session.scheduledTournamentPlayerIds?.includes(player.id) ? ' · Terjadwal di turnamen' :
-                session.attendance[player.id]?.status === 'ready' ? '' : ' · Belum siap') + '</option>').join('');
+                session.attendance[player.id]?.status !== 'ready' ? ' · Belum siap' :
+                  session.eliminatedTournamentPlayerIds?.includes(player.id) ? ' · Gugur turnamen' : '') + '</option>').join('');
         control.value = chosen;
       });
     }
