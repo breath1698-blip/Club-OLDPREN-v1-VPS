@@ -1,5 +1,5 @@
 import { api, root, layout, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, winRateText } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=29';
+import { tournamentPage, bindTournament } from './tournament.js?v=30';
 
 const monthLabel = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const winRate = player => player.games ? winRateText(player) : '<span aria-label="Belum ada hasil resmi">–</span>';
@@ -210,12 +210,14 @@ export async function member(path) {
 
   function courts(session) {
     const nicknames = new Map(data.players.map(player => [player.id, player.nickname]));
-    return '<section class="member-courts"><div class="section-head"><div><h2>Lapangan</h2><p>' + esc(dateText(session.date)) + '</p></div>' +
-      badge(session.courts + ' lapangan · ' + session.present + ' hadir') + '</div><div class="court-grid">' +
-      session.activeCourts.map(court => {
-        if (session.tournamentCourts.includes(court)) return '<article class="panel member-court"><h3>Lapangan ' + court +
-          '</h3><a class="button compact" href="#turnamen">Dipakai turnamen</a></article>';
-        const matches = session.matches.filter(match => match.court === court && ['active', 'queued'].includes(match.status));
+    const regular = session.activeCourts.filter(court => session.regularPaused ?
+      session.matches.some(match => match.court === court && match.status === 'active') : !session.tournamentCourts.includes(court));
+    return '<section class="member-courts"><div class="section-head"><div><h2>' +
+      (session.tournamentCourts.length ? 'Lapangan fun game' : 'Lapangan') + '</h2><p>' + esc(dateText(session.date)) + '</p></div>' +
+      badge((session.regularPaused ? 'Dijeda' : regular.length + ' lapangan') + ' · ' + session.present + ' hadir') + '</div>' +
+      (session.tournamentCourts.length ? '<p class="muted"><a href="#turnamen">Lapangan turnamen · ' + session.tournamentCourts.join(', ') + '</a></p>' : '') +
+      (session.regularPaused ? empty('Fun game dijeda untuk turnamen.') : '') + '<div class="court-grid">' + regular.map(court => {
+        const matches = session.matches.filter(match => match.court === court && (match.status === 'active' || (!session.regularPaused && match.status === 'queued')));
         let queuePosition = 0;
         return '<article class="panel member-court"><h3>Lapangan ' + court + '</h3>' + (matches.length ? matches.sort((a, b) => a.status.localeCompare(b.status)).map(match => memberMatch(match, nicknames, match.status === 'queued' ? ++queuePosition : 0)).join('') : empty('Belum ada pertandingan.')) + '</article>';
       }).join('') + '</div></section>';

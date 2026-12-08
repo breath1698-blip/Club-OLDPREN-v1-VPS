@@ -33,7 +33,8 @@ function validateSessionDate(club, date, now, sessionId) {
 const maxCourts = 20;
 // Sessions created before individually numbered courts stored only their count.
 const activeCourts = session => session.activeCourts ?? Array.from({ length: session.courts }, (_, i) => i + 1);
-const regularCourts = session => activeCourts(session).filter(court => !tournamentCourts(session).includes(court));
+const regularPaused = session => session.tournament?.status === 'running' && session.tournament.regularPaused === true;
+const regularCourts = session => regularPaused(session) ? [] : activeCourts(session).filter(court => !tournamentCourts(session).includes(court));
 
 function courtPlan(club, date) {
   const playerIds = (club.signups[date] ?? []).filter(playerId =>
@@ -236,6 +237,7 @@ export function suggest(club, session, locked) {
 }
 
 export function suggestOptions(club, session, locked, pick = randomInt, allowBusy = false) {
+  requireRule(!regularPaused(session), 'Fun game sedang dijeda untuk turnamen.', 409);
   requireRule(Array.isArray(locked) && locked.length === 4, 'Pilih empat slot pemain.');
   const busy = activeIds(session);
   const queued = queuedIds(session);
@@ -440,7 +442,7 @@ export function applyHost(club, data, now, host) {
     } else {
       requireRule(current.includes(court), 'Lapangan ini sudah nonaktif.', 409);
       requireRule(!tournamentCourts(session).includes(court) && (!session.tournament || session.tournament.status !== 'running' ||
-        regularCourts(session).length > 1), 'Turnamen masih memakai pembagian lapangan ini.', 409);
+        regularPaused(session) || regularCourts(session).length > 1), 'Turnamen masih memakai pembagian lapangan ini.', 409);
       requireRule(!session.matches.some(m => m.court === court && ['active','queued'].includes(m.status)), 'Selesaikan atau batalkan laga di lapangan ini dulu.', 409);
       session.activeCourts = current.filter(n => n !== court);
     }
@@ -485,6 +487,9 @@ export function applyHost(club, data, now, host) {
       else session.attendance[playerId] = { status: data.status, since };
     }
     return;
+  }
+  if (['createMatch', 'editQueuedMatch', 'moveQueuedMatch', 'startMatch'].includes(action)) {
+    requireRule(!regularPaused(session), 'Fun game sedang dijeda untuk turnamen.', 409);
   }
   if (action === 'createMatch' || action === 'editQueuedMatch') {
     const editing = action === 'editQueuedMatch';
@@ -617,6 +622,16 @@ function validateTournamentScore(tournament, match, data) {
   }
 }
 
+function validateTournamentCourts(session, courts, pauseRegular) {
+  requireRule(typeof pauseRegular === 'boolean', 'Pilih mode fun game yang valid.');
+  const numbers = activeCourts(session);
+  requireRule(Array.isArray(courts) && courts.length > 0 && (pauseRegular || courts.length < numbers.length) &&
+    new Set(courts).size === courts.length && courts.every(court => numbers.includes(court)),
+  pauseRegular ? 'Pilih minimal satu lapangan aktif untuk turnamen.' : 'Pilih lapangan turnamen dan sisakan minimal satu lapangan reguler.');
+  requireRule(!session.matches.some(match => courts.includes(match.court) && ['active', 'queued'].includes(match.status)),
+    'Lapangan turnamen masih punya laga reguler atau antrean.', 409);
+}
+
 function applyTournament(club, session, data, now, host) {
   const { action } = data;
   if (['tournamentOpen', 'tournamentRedraw', 'tournamentSetTeams'].includes(action)) {
@@ -630,6 +645,7 @@ function applyTournament(club, session, data, now, host) {
     const format = edit ? session.tournament.format : data.format;
     const playerIds = edit ? session.tournament.teams.flatMap(team => team.players) : data.playerIds;
     const courts = edit ? session.tournament.courts : data.courts;
+    const pauseRegular = (edit ? session.tournament.regularPaused : data.regularPaused) ?? false;
     const teamSize = edit ? (session.tournament.teamSize ?? 4) : (data.teamSize ?? 4);
     const teamMode = action === 'tournamentSetTeams' ? 'manual' : action === 'tournamentRedraw' ? 'auto' : (data.teamMode ?? 'auto');
     requireRule(teamMode === 'auto' || teamMode === 'manual', 'Pilih susunan tim manual atau otomatis.');
@@ -642,12 +658,7 @@ function applyTournament(club, session, data, now, host) {
     const registered = new Set(club.signups[session.date] ?? []);
     const entrants = club.players.filter(player => !player.archived && registered.has(player.id) && playerIds.includes(player.id));
     requireRule(entrants.length === playerIds.length, 'Hanya pemain aktif yang sudah daftar untuk sesi ini boleh ikut.', 409);
-    const numbers = activeCourts(session);
-    requireRule(Array.isArray(courts) && courts.length > 0 && courts.length < numbers.length &&
-      new Set(courts).size === courts.length && courts.every(court => numbers.includes(court)),
-    'Pilih lapangan turnamen dan sisakan minimal satu lapangan reguler.');
-    requireRule(!session.matches.some(match => courts.includes(match.court) && ['active', 'queued'].includes(match.status)),
-      'Lapangan turnamen masih punya laga reguler atau antrean.', 409);
+    validateTournamentCourts(session, courts, pauseRegular);
     let teams;
     if (teamMode === 'manual') {
       const groups = data.teamAssignments;
@@ -665,6 +676,7 @@ function applyTournament(club, session, data, now, host) {
     const tournament = buildTournament(format, teams, [...courts].sort((a, b) => a - b), teamSize);
     tournament.id = id();
     tournament.teamMode = teamMode;
+    tournament.regularPaused = pauseRegular;
     if (edit ? session.tournament.scoring === 'relay' : teamSize === 4) tournament.scoring = 'relay';
     tournament.names = Object.fromEntries(entrants.map(player => [player.id, label(player)]));
     tournament.rosterRevision = 0;
@@ -682,6 +694,25 @@ function applyTournament(club, session, data, now, host) {
   }
   requireRule(tournament && tournament.id === data.tournamentId && (tournament.status === 'running' ||
     (action === 'tournamentCorrectScore' && tournament.status === 'finished')), 'Turnamen sudah berubah atau selesai.', 409);
+  if (action === 'tournamentSetCourts') {
+    const { courts, expectedCourts } = data;
+    const pauseRegular = data.regularPaused ?? false;
+    requireRule(Array.isArray(expectedCourts) && expectedCourts.length === tournament.courts.length &&
+      tournament.courts.every((court, i) => court === expectedCourts[i]) &&
+      (data.expectedRegularPaused ?? false) === regularPaused(session),
+    'Pembagian lapangan sudah berubah. Cek pilihan terbaru lalu coba lagi.', 409);
+    validateTournamentCourts(session, courts, pauseRegular);
+    requireRule(activeTournamentLegs(session).every(leg => courts.includes(leg.court)),
+      'Selesaikan atau hentikan laga turnamen sebelum melepas lapangannya.', 409);
+    for (const leg of tournamentLegs(session)) {
+      if (leg.status !== 'waiting' || leg.court === null || courts.includes(leg.court)) continue;
+      leg.court = null;
+      leg.revision++;
+    }
+    tournament.courts = [...courts].sort((a, b) => a - b);
+    tournament.regularPaused = pauseRegular;
+    return;
+  }
   if (action === 'tournamentSwapPlayers') {
     const picks = data.players;
     requireRule(Array.isArray(picks) && picks.length === 2 && picks[0]?.teamId !== picks[1]?.teamId,
@@ -898,7 +929,7 @@ export function clubView(club, now, host = false) {
     signup,
     sessions: club.sessions.slice().reverse().map(session => ({
       id: session.id, date: session.date, courts: session.courts, activeCourts: activeCourts(session),
-      tournamentCourts: tournamentCourts(session), tournament: session.tournament ? tournamentView(session.tournament) : null,
+      tournamentCourts: tournamentCourts(session), regularPaused: regularPaused(session), tournament: session.tournament ? tournamentView(session.tournament) : null,
       pastTournaments: (session.pastTournaments ?? []).map(tournamentView), closed: session.closed,
       present: active.filter(player => ['ready', 'rest'].includes(session.attendance[player.id]?.status)).length,
       ...(host ? {

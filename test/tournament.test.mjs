@@ -72,6 +72,89 @@ function fixture() {
   return { club, act, open, session, playerIds };
 }
 
+test('hosts can move courts between a running tournament and regular play without losing scores', () => {
+  const { act, open, session, playerIds, club } = fixture();
+  open({ teamSize: 2, playerIds });
+  const t = session.tournament;
+  const [active, scored, queued] = t.matches.filter(match => match.status === 'ready');
+  const action = (name, match, extra = {}) => act(name, { tournamentId: t.id, matchId: match.id, legIndex: 0,
+    revision: match.legs[0]?.revision ?? 0, ...extra });
+  for (const match of [active, scored, queued]) action('tournamentPrepare', match);
+  action('tournamentStart', active, { court: 3 });
+  action('tournamentStart', scored, { court: 4 });
+  action('tournamentScore', scored, { score: [21, 14] });
+  action('tournamentAssign', queued, { court: 4 });
+  const eligible = playerIds.filter(id => !queued.legs[0].teams.flat().includes(id));
+  act('createMatch', { court: 1, teams: [eligible.slice(0, 2), eligible.slice(2, 4)] });
+  const change = (courts, expectedCourts = t.courts) => act('tournamentSetCourts', { tournamentId: t.id, courts, expectedCourts }, 'host-kedua');
+  assert.throws(() => change([1, 3, 4]), /laga reguler atau antrean/);
+  assert.throws(() => change([4]), /laga turnamen/);
+  for (const invalid of [[], [3, 3], [3, 5], [1, 2, 3, 4]]) {
+    assert.throws(() => change(invalid), /minimal satu lapangan reguler/);
+  }
+  assert.deepEqual(t.courts, [3, 4]);
+  change([4, 2, 3]);
+  assert.deepEqual(clubView(club, now).sessions[0].tournamentCourts, [2, 3, 4]);
+  assert.throws(() => act('createMatch', { court: 2, teams: [playerIds.slice(8, 10), playerIds.slice(10, 12)] }), /sesi reguler/);
+  assert.throws(() => change([2, 3], [3, 4]), /Pembagian lapangan sudah berubah/);
+
+  const previousRevision = queued.legs[0].revision;
+  change([2, 3]);
+  assert.equal(session.courts, 4);
+  assert.equal(active.legs[0].status, 'active');
+  assert.equal(scored.legs[0].court, 4);
+  assert.deepEqual(scored.legs[0].score, [21, 14]);
+  assert.equal(queued.legs[0].court, null);
+  assert.equal(queued.legs[0].revision, previousRevision + 1);
+  assert.throws(() => action('tournamentAssign', queued, { court: 2, revision: previousRevision }), /sudah berubah/);
+  action('tournamentAssign', queued, { court: 2 });
+  act('createMatch', { court: 4, teams: [eligible.slice(4, 6), eligible.slice(6, 8)] });
+  assert.equal(session.matches.at(-1).court, 4);
+});
+
+test('hosts can pause and reopen regular play while preserving active games and the queue', () => {
+  const { act, open, session, playerIds, club } = fixture();
+  const enqueue = players => {
+    act('createMatch', { court: 1, teams: [players.slice(0, 2), players.slice(2)] });
+    return session.matches.at(-1);
+  };
+  const active = enqueue(playerIds.slice(0, 4));
+  act('startMatch', { matchId: active.id, revision: 0 });
+  const queued = enqueue(playerIds.slice(4, 8));
+  open({ teamSize: 2, playerIds: playerIds.slice(8), courts: [3] });
+  const tournament = session.tournament;
+  const options = { tournamentId: tournament.id, expectedCourts: [3], courts: [3] };
+  act('tournamentSetCourts', { ...options, regularPaused: true });
+  assert.equal(clubView(club, now).sessions[0].regularPaused, true);
+  assert.equal(active.status, 'active');
+  assert.throws(() => act('tournamentSetCourts', { ...options, regularPaused: false }), /sudah berubah/);
+  assert.throws(() => enqueue(playerIds.slice(8, 12)), /sedang dijeda/);
+  assert.throws(() => suggestOptions(club, session, [null, null, null, null]), /sedang dijeda/);
+  act('finishMatch', { matchId: active.id });
+  assert.equal(queued.status, 'queued');
+  assert.throws(() => act('startMatch', { matchId: queued.id, revision: 0 }), /sedang dijeda/);
+  act('tournamentSetCourts', { ...options, expectedRegularPaused: true, regularPaused: false });
+  assert.equal(clubView(club, now).sessions[0].regularPaused, false);
+  act('startMatch', { matchId: queued.id, revision: 0 });
+  assert.equal(queued.status, 'active');
+
+  const next = fixture();
+  next.open({ courts: [1, 2, 3, 4], regularPaused: true });
+  const event = next.session.tournament;
+  assert.equal(clubView(next.club, now).sessions[0].regularPaused, true);
+  next.act('tournamentCancel', { tournamentId: event.id });
+  assert.equal(clubView(next.club, now).sessions[0].regularPaused, false);
+
+  for (const court of [2, 3, 4]) next.act('deactivateCourt', { court });
+  next.open({ teamSize: 2, playerIds: next.playerIds.slice(0, 4), courts: [1], regularPaused: true });
+  const final = { tournamentId: next.session.tournament.id, matchId: 1, legIndex: 0, court: 1 };
+  next.act('tournamentPrepare', final);
+  next.act('tournamentStart', { ...final, revision: 0 });
+  next.act('tournamentScore', { ...final, revision: 1, score: [21, 18] });
+  assert.equal(clubView(next.club, now).sessions[0].regularPaused, false);
+  next.act('createMatch', { court: 1, teams: [next.playerIds.slice(0, 2), next.playerIds.slice(2, 4)] });
+});
+
 test('a scheduled tournament takes priority over automatic and manual regular starts', () => {
   const { act, open, session, club, playerIds } = fixture();
   const [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] = playerIds;
