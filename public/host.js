@@ -1,5 +1,5 @@
 import { api, root, layout, nav, memberNav, hero, esc, page, dateText, dateShort, tiers, tierBadge, tierCaption, empty, teams, matchStatus, badge, scoreText, bindForm, feedback, popup, run, clipboard, field, button, genderIcon, genderLabels } from './ui.js?v=18';
-import { tournamentPage, bindTournament } from './tournament.js?v=31';
+import { tournamentPage, bindTournament } from './tournament.js?v=32';
 
 const endpoint = '/api/host';
 const tabs = [['sesi', 'Sesi Selasa'], ['turnamen', 'Turnamen'], ['skor', 'Skor'], ['roster', 'Roster'], ['akun', 'Akun']];
@@ -263,6 +263,7 @@ export async function host() {
       } else {
         const captions = { deleteMatch: 'Laga telah dihapus.', deleteScore: 'Skor dihapus dari Riwayat dan statistik pemain.', score: 'Skor resmi disimpan.', addPlayer: 'Pemain ditambahkan.', editPlayer: 'Pemain diperbarui.', editQueuedMatch: 'Susunan antrean diperbarui.', removeSignup: 'Nama dikeluarkan dari daftar.', rescheduleSession: 'Tanggal sesi diperbarui.', moveQueuedMatch: payload.start ? 'Laga dipindah dan dimulai.' : 'Antrean dipindah.', confirmReplacement: 'Permintaan dikonfirmasi. Laga ditahan.', dismissReplacement: 'Permintaan diabaikan.' };
         if (payload.action === 'tournamentSetCourts') feedback('Pembagian lapangan disimpan.');
+        if (payload.action === 'tournamentUnprepare') feedback('Susunan dibatalkan. Laga bisa disiapkan ulang.');
         if (payload.action === 'tournamentUnassign') feedback('Jadwal dibatalkan. Laga tetap ada di bagan.');
         if (payload.action === 'tournamentSwapPlayers') feedback('Pemain sudah ditukar.');
         if (payload.action === 'tournamentDeleteCancelled') feedback('Turnamen dibatalkan sudah dihapus dari riwayat.');
@@ -276,7 +277,7 @@ export async function host() {
         data = await api(endpoint); dialog?.close(); render();
         throw new Error(error.message + ' Buka Susun laga lagi untuk saran terbaru.');
       }
-      if (error.status === 409 && (payload.revision !== undefined || payload.tierRevision !== undefined || payload.action === 'tournamentSetCourts')) {
+      if (error.status === 409 && (payload.revision !== undefined || payload.tierRevision !== undefined || ['tournamentSetCourts', 'tournamentSetTeams', 'tournamentUnprepare'].includes(payload.action))) {
         data = await api(endpoint); dialog?.close(); render();
       }
       throw error;

@@ -332,6 +332,51 @@ test('a forfeit releases a partial fixture without rewriting the scores already 
   assert.equal(t.winner, match.sides[1]);
 });
 
+test('hosts can undo an unplayed lineup and reopen manual teams without losing a started game', () => {
+  const { act, open, session, club } = fixture();
+  open({ teamSize: 2 });
+  let t = session.tournament;
+  let [first, second] = t.matches.filter(match => match.status === 'ready');
+  let keys = { tournamentId: t.id, matchId: first.id, legIndex: 0, court: 3 };
+  const hostTournament = () => clubView(club, now, true).sessions[0].tournament;
+  const undo = (matchId = first.id) => act('tournamentUnprepare', { ...keys, matchId,
+    matchRevision: hostTournament().matches.find(match => match.id === matchId).matchRevision });
+
+  act('tournamentPrepare', keys);
+  act('tournamentAssign', { ...keys, revision: 0 });
+  assert.equal(hostTournament().canEditTeams, true);
+  assert.equal(hostTournament().matches[0].canResetLineup, true);
+  const teamAssignments = t.teams.map(team => team.players);
+  const edit = { tournamentId: t.id, rosterRevision: 0, teamAssignments };
+  assert.throws(() => act('tournamentSetTeams', edit), /Konfirmasi/);
+
+  act('tournamentUnassign', { ...keys, revision: 1 });
+  assert.equal(first.legs[0].court, null);
+  undo();
+  assert.equal(first.status, 'ready');
+  assert.deepEqual(first.legs, []);
+  act('tournamentPrepare', keys);
+  assert.throws(() => act('tournamentStart', { ...keys, revision: 2 }), /sudah berubah/);
+
+  act('tournamentSetTeams', { ...edit, resetPrepared: true });
+  t = session.tournament;
+  assert.ok(t.matches.every(match => match.legs.length === 0));
+  [first, second] = t.matches.filter(match => match.status === 'ready');
+  keys = { ...keys, tournamentId: t.id, matchId: first.id };
+  act('tournamentPrepare', keys);
+  act('tournamentStart', { ...keys, revision: 0 });
+  act('tournamentStop', { ...keys, revision: 1 });
+  assert.equal(hostTournament().canEditTeams, false);
+  assert.equal(hostTournament().matches[0].canResetLineup, false);
+  assert.throws(() => undo(), /sudah dimulai/);
+  assert.throws(() => act('tournamentSetTeams', { ...edit, tournamentId: t.id, resetPrepared: true }), /menyusun/);
+
+  act('tournamentPrepare', { ...keys, matchId: second.id });
+  undo(second.id);
+  assert.equal(second.status, 'ready');
+  assert.equal(first.legs[0].started, true);
+});
+
 test('a player swap invalidates an open manual lineup editor', () => {
   const { act, open, session } = fixture();
   open();
@@ -548,7 +593,7 @@ test('host bisa memilih susunan manual dan ukuran tim, lalu mengedit sebelum lag
   const common = { tournamentId: t.id, matchId: match.id };
   act('tournamentPrepare', common);
   assert.equal(match.legs.length, 1);
-  assert.throws(() => act('tournamentSetTeams', { ...common, teamAssignments: groups }), /menyusun/);
+  assert.throws(() => act('tournamentSetTeams', { ...common, rosterRevision: 0, teamAssignments: groups }), /menyusun/);
   act('tournamentStart', { ...common, legIndex: 0, revision: 0, court: 3 });
   act('tournamentScore', { ...common, legIndex: 0, revision: 1, score: [21, 19] });
   assert.equal(t.status, 'finished');
